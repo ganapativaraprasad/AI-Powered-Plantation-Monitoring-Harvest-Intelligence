@@ -42,12 +42,12 @@ class RequestLog:
     reference_ids: list[str] = field(default_factory=list)
 
 
-def new_client(settings: Settings, endpoint: str | None = None):
+def new_client(settings: Settings, endpoint: str | None = None, *, timeout: int = 90_000):
     if endpoint:
         fields = endpoint.split("/")
         return genai.Client(
             enterprise=True, project=fields[1], location=fields[3],
-            http_options=types.HttpOptions(api_version="v1", timeout=90_000,
+            http_options=types.HttpOptions(api_version="v1", timeout=timeout,
                                            retry_options=types.HttpRetryOptions(attempts=1)),
         )
     if not settings.api_key or settings.api_key == "your_api_key_here":
@@ -55,7 +55,7 @@ def new_client(settings: Settings, endpoint: str | None = None):
     return genai.Client(
         api_key=settings.api_key, enterprise=False,
         http_options=types.HttpOptions(
-            api_version="v1", timeout=90_000, retry_options=types.HttpRetryOptions(attempts=1),
+            api_version="v1", timeout=timeout, retry_options=types.HttpRetryOptions(attempts=1),
         ),
     )
 
@@ -63,7 +63,7 @@ def new_client(settings: Settings, endpoint: str | None = None):
 def generation_models(settings: Settings) -> frozenset[str]:
     """List Gemini generation IDs visible to this account without generating content."""
     try:
-        with new_client(settings) as client:
+        with new_client(settings, timeout=10_000) as client:
             return frozenset(
                 model.name.rsplit("/", 1)[-1] for model in client.models.list()
                 if model.name and model.name.rsplit("/", 1)[-1].startswith("gemini-")

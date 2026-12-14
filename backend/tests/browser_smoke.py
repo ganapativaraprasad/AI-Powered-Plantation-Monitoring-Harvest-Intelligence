@@ -29,6 +29,7 @@ def main():
     settings.database = "plantation_browser_" + uuid4().hex
     settings.secret = token_urlsafe(48)
     settings.secure_cookie = False
+    settings.tree_provider = "mock"
     settings.origins = (*settings.origins, args.frontend_url)
     passwords = {role: token_urlsafe(24) for role in ("supervisor", "manager")}
     app = create_app(settings, StubEngine())
@@ -89,7 +90,7 @@ def main():
             page.get_by_role("link", name="Analysis progress").click()
             expect(page.get_by_text("No analysis has been started.", exact=False)).to_be_visible()
             page.get_by_role("link", name="AI results", exact=True).last.click()
-            expect(page.get_by_text("Analysis results will appear here", exact=False)).to_be_visible()
+            expect(page.get_by_text("Upload a close-view fruit image to start analysis.", exact=False)).to_be_visible()
             page.get_by_role("link", name="Upload images", exact=True).last.click()
             buffer = BytesIO()
             Image.new("RGB", (140, 140), "green").save(buffer, "PNG")
@@ -99,6 +100,10 @@ def main():
             page.get_by_role("button", name="Run tree count").click()
             expect(page.get_by_role("link", name="Open results")).to_be_visible(timeout=12000)
             page.get_by_role("link", name="Open results").click()
+            expect(page.get_by_text("No live tree scans yet.", exact=False)).to_be_visible()
+            page.get_by_text("Previous attempts and demo results", exact=False).click()
+            archive = page.get_by_label("Saved result")
+            archive.select_option(index=1)
             expect(page.get_by_text("simulated result", exact=False)).to_be_visible()
             page.get_by_role("link", name="Upload images", exact=True).last.click()
             page.get_by_label("Upload close-view images").set_input_files(
@@ -109,6 +114,11 @@ def main():
             page.get_by_role("link", name="Open results").click()
             expect(page.get_by_role("heading", name="Fruit Details")).to_be_visible()
             expect(page.get_by_role("heading", name="Harvest Details")).to_be_visible()
+            expect(page.get_by_role("heading", name="Top View Result")).to_have_count(0)
+            page.get_by_role("button", name="Tree count", exact=True).click()
+            expect(page.get_by_role("heading", name="Fruit Details")).to_have_count(0)
+            page.get_by_role("button", name="Fruit & harvest", exact=True).click()
+            expect(page.get_by_role("heading", name="Fruit Details")).to_be_visible()
             page.screenshot(path=args.screenshot_dir / "results.png")
             page.get_by_role("link", name="Review & send", exact=True).last.click()
             page.get_by_role("button", name="Send to manager").click()

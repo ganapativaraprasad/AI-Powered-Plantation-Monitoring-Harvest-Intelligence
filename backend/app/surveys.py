@@ -101,18 +101,24 @@ def overview(request: Request, survey_date: date, user=Depends(user_required)):
     ]))
     result_filter = {"analysis_status": "completed"}
     evidence = {}
+    fruit_groups = set()
     ids = [row["survey_id"] for row in latest]
     for result in db.results.find({**result_filter, "survey_id": {"$in": ids}}, {
-        "survey_id": 1, "kind": 1, "source": 1, "record.total_tree_count": 1, "record.is_mock": 1,
+        "survey_id": 1, "kind": 1, "source": 1, "image_ids": 1, "record.total_tree_count": 1, "record.is_mock": 1,
         "record.harvest_disposition": 1, "record.fruit_intelligence.fruit_condition": 1,
         "record.individual_bunches.harvest_disposition": 1,
         "record.individual_bunches.fruit_intelligence.fruit_condition": 1,
     }).sort("created_at", -1):
         summary = evidence.setdefault(result["survey_id"], {})
         record = result.get("record") or {}
-        if result["kind"] == "tree" and "tree_count" not in summary and record.get("total_tree_count") is not None:
-            summary.update(tree_count=record["total_tree_count"], tree_is_mock=bool(record.get("is_mock")))
+        if (result["kind"] == "tree" and "tree_count" not in summary and record.get("total_tree_count") is not None
+                and result.get("source") not in {"mock", "seeded"} and not record.get("is_mock")):
+            summary["tree_count"] = record["total_tree_count"]
         if result["kind"] == "fruit" and result.get("source") != "seeded" and record:
+            group = (result["survey_id"], tuple(sorted(result.get("image_ids") or [result["_id"]])))
+            if group in fruit_groups:
+                continue
+            fruit_groups.add(group)
             bunches = record.get("individual_bunches") or [record]
             summary.setdefault("fruit_checks", []).extend({
                 "condition": (bunch.get("fruit_intelligence") or {}).get("fruit_condition"),
