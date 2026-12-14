@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useState, type FormEvent } from 'react'
 import { ArrowRight, BarChart3, Bell, ChevronDown, CircleHelp, ClipboardCheck, ClipboardList, FileText, LayoutGrid, Leaf, LogOut, MapPin, Menu, Search, Send, Sprout, Upload, UserRound, X } from 'lucide-react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, login, logout, refreshSession, errorMessage, type User } from './api'
@@ -31,16 +31,38 @@ function SignIn({signed}: {signed:(u:User)=>void}){
 
 function Notifications(){
   const {data,error,reload}=useData<Notice[]>('/notifications')
-  return <><Header title="Notifications"/><Panel title="Survey updates">{error||!data?<Pending error={error}/>:data.length?<div className="work-list">{data.map(n=><div className="notice-row" key={n._id}><span className="work-icon"><Bell size={17}/></span><div><Link to={'/surveys/'+n.survey_id}>{n.message}</Link><small>{prettyDate(n.created_at)}</small></div>{!n.read&&<button className="text-button" onClick={()=>{void api.patch('/notifications/'+n._id).then(reload).catch(reload)}}>Mark read</button>}</div>)}</div>:<Empty>No notifications yet.</Empty>}</Panel></>
+  const [updating,setUpdating]=useState('')
+  const [updateError,setUpdateError]=useState('')
+  async function markRead(notice: Notice) {
+    setUpdating(notice._id);setUpdateError('')
+    try { await api.patch('/notifications/'+notice._id);reload() }
+    catch (error) { setUpdateError(errorMessage(error)) }
+    finally { setUpdating('') }
+  }
+  return <>
+    <Header title="Notifications" intro="Follow survey submissions and harvest decisions."/>
+    <Panel title="Survey Updates">
+      {updateError&&<p className="alert" role="alert">{updateError}</p>}
+      {error||!data?<Pending error={error} retry={reload}/>:data.length?<div className="work-list">
+        {data.map(notice=><div className="notice-row" key={notice._id}>
+          <span className="work-icon"><Bell size={17}/></span>
+          <div><Link to={'/surveys/'+notice.survey_id}>{notice.message}</Link><small>{prettyDate(notice.created_at)}</small></div>
+          {!notice.read&&<button className="text-button" disabled={Boolean(updating)} onClick={()=>void markRead(notice)}>Mark read</button>}
+        </div>)}
+      </div>:<Empty>No notifications yet.</Empty>}
+    </Panel>
+  </>
 }
 
 function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
   const manager=user.role==='manager'
-  const [telugu,setTelugu]=useState(false),[drawer,setDrawer]=useState(false),[error,setError]=useState('')
+  const [telugu,setTelugu]=useState(()=>localStorage.getItem('plantation-language')==='te'),[drawer,setDrawer]=useState(false),[error,setError]=useState('')
   const location=useLocation()
   const navigate=useNavigate()
+  useLayoutEffect(()=>{window.scrollTo(0,0)},[location.pathname])
   const [menu,setMenu]=useState<'help'|'account'|null>(null)
   useEffect(()=>{setDrawer(false);setMenu(null)},[location.pathname,location.search])
+  useEffect(()=>{localStorage.setItem('plantation-language',telugu?'te':'en')},[telugu])
   const notices=useData<Notice[]>('/notifications',20000)
   const nav=manager?[
     ['Overview','అవలోకనం','/',LayoutGrid],['Supervisors & Areas','పర్యవేక్షకులు, ప్రాంతాలు','/areas',MapPin],
@@ -85,15 +107,15 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
         {error&&<p className="alert" role="alert">{error}</p>}
         <Routes>
           <Route index element={<Dashboard user={user} telugu={telugu}/>}/>
-          <Route path="/areas" element={<Areas manager={manager}/>}/>
+          <Route path="/areas" element={manager?<Areas/>:<NewSurvey/>}/>
           {!manager&&<Route path="/areas/new" element={<NewSurvey/>}/>}
-          {!manager&&<Route path="/uploads" element={<SurveyList title="Upload survey images" kind="all" step="upload"/>}/>}
-          {!manager&&<Route path="/results" element={<SurveyList title="AI analysis results" kind="all"/>}/>}
-          {!manager&&<Route path="/review-send" element={<SurveyList title="Review & send to manager" kind="all" step="review"/>}/>}
-          {manager&&<Route path="/reviews" element={<SurveyList title="Survey reviews" kind="reviews"/>}/>}
-          {manager&&<Route path="/decisions" element={<SurveyList title="Harvest decisions" kind="decisions"/>}/>}
-          {manager&&<Route path="/plans" element={<SurveyList title="Approved harvest plans" kind="plans"/>}/>}
-          <Route path="/history" element={<SurveyList key={location.search} title="Reports" kind="all"/>}/>
+          {!manager&&<Route path="/uploads" element={<SurveyList kind="uploads"/>}/>}
+          {!manager&&<Route path="/results" element={<SurveyList kind="results"/>}/>}
+          {!manager&&<Route path="/review-send" element={<SurveyList kind="review-send"/>}/>}
+          {manager&&<Route path="/reviews" element={<SurveyList kind="reviews"/>}/>}
+          {manager&&<Route path="/decisions" element={<SurveyList kind="decisions"/>}/>}
+          {manager&&<Route path="/plans" element={<SurveyList kind="plans"/>}/>}
+          <Route path="/history" element={<SurveyList kind="reports"/>}/>
           <Route path="/surveys/:id/:step?" element={<SurveyPage user={user}/>}/>
           <Route path="/performance" element={<Suspense fallback={<Pending/>}><Performance user={user}/></Suspense>}/>
           <Route path="/notifications" element={<Notifications/>}/>

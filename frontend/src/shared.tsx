@@ -1,27 +1,49 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, ArrowRight, Inbox, LoaderCircle, type LucideIcon } from 'lucide-react'
-import { api, errorMessage } from './api'
+import { api, errorMessage, readTimeout } from './api'
 import type { ImageRecord } from './types'
 
 export const label = (x?: string | null) => x ? x.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase()) : 'Unknown'
-export const prettyDate = (x?: string | null) => x ? new Intl.DateTimeFormat('en-IN',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(x)) : '—'
+const dateFormatter = new Intl.DateTimeFormat('en-IN',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})
+export function prettyDate(value?: string | null) {
+  const date = value ? new Date(value) : null
+  return date && !Number.isNaN(date.valueOf()) ? dateFormatter.format(date) : '—'
+}
 export const today = () => new Date().toLocaleDateString('en-CA')
 export const isEditable = (state: string) => ['draft','recheck'].includes(state)
 
-export function useData<T>(path: string, interval = 0) {
-  const [data, setData] = useState<T>()
-  const [error, setError] = useState('')
+type RequestState<T> = {path: string; data?: T; error?: string}
+type DataLoader<T> = (path: string, signal: AbortSignal) => Promise<T>
+
+async function getData<T>(path: string, signal: AbortSignal) {
+  return (await api.get<T>(path,{signal,timeout:readTimeout})).data
+}
+
+export function useData<T>(path: string, interval = 0, fetchData: DataLoader<T> = getData) {
+  const [state, setState] = useState<RequestState<T>>()
   const [version, setVersion] = useState(0)
   useEffect(() => {
-    let live = true
-    const load = () => api.get<T>(path).then(({ data }) => { if (live) { setData(data); setError('') } })
-      .catch(err => { if (live) setError(errorMessage(err)) })
+    const controller = new AbortController()
+    let busy = false
+    async function load() {
+      if (busy) return
+      busy = true
+      try {
+        const data = await fetchData(path, controller.signal)
+        if (!controller.signal.aborted) setState({path, data})
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setState(previous => ({path, data:previous?.path===path?previous.data:undefined,error:errorMessage(err)}))
+        }
+      } finally { busy = false }
+    }
     void load()
     const timer = interval ? window.setInterval(load, interval) : 0
-    return () => { live = false; if (timer) clearInterval(timer) }
-  }, [path, version, interval])
-  return { data, error, reload: () => setVersion(v => v+1) }
+    return () => { controller.abort(); if (timer) clearInterval(timer) }
+  }, [path, version, interval, fetchData])
+  const current = state?.path === path ? state : undefined
+  return {...current, reload: () => setVersion(v => v+1)}
 }
 export function Badge({value}: {value: string}) {
   const tone = ['approved','completed','ready','good','yes','healthy'].includes(value.toLowerCase()) ? 'positive'
@@ -32,8 +54,8 @@ export function Badge({value}: {value: string}) {
 export function Empty({children}: {children: ReactNode}) {
   return <div className="empty"><Inbox size={24}/><p>{children}</p></div>
 }
-export function Pending({error}: {error?: string}) {
-  return error ? <div role="alert" className="alert"><AlertTriangle size={18}/>{error}</div>
+export function Pending({error, retry}: {error?: string; retry?: () => void}) {
+  return error ? <div role="alert" className="alert request-error"><AlertTriangle size={18}/><span>{error}</span>{retry&&<button className="button secondary" onClick={retry}>Try again</button>}</div>
     : <div className="empty" aria-live="polite"><LoaderCircle className="spin" size={23}/> Loading…</div>
 }
 export function Header({title, intro, action}: {title: string; intro?: string; action?: ReactNode}) {

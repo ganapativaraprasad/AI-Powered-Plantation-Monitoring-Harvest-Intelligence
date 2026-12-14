@@ -46,7 +46,7 @@ p{line-height:1.55}.muted,small{color:var(--sub)}small{display:block;font-size:.
 .sr{position:absolute;overflow:hidden;width:1px;height:1px;clip-path:inset(50%)}.spin{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 .metric-cards{grid-template-columns:repeat(auto-fit,minmax(110px,1fr));margin-bottom:28px}
 .metric-cards .stat{display:flex;align-items:center;gap:9px;min-height:85px;padding:10px 9px;background:linear-gradient(155deg,#fff,#f8fafc)}
-.metric-cards .stat>div{display:grid;gap:2px;min-width:0}.metric-cards .stat>div>span{font-size:clamp(11px,1.33vw,14px);color:#182b42;line-height:1.25}
+.metric-cards .stat:only-child{max-width:260px}.metric-cards .stat>div{display:grid;gap:2px;min-width:0}.metric-cards .stat>div>span{font-size:clamp(11px,1.33vw,14px);color:#182b42;line-height:1.25}
 .metric-cards strong{font-size:clamp(20px,2.9vw,28px);line-height:1.15;overflow-wrap:anywhere}
 .stat-icon{width:42px;height:44px;color:#005ebd}.stat-icon.green{background:#e3f3e4;color:#186226}.stat-icon.amber{background:#fff3da;color:#92620c}
 .overview-grid{grid-template-columns:minmax(0,37fr) minmax(0,63fr);gap:9px;align-items:stretch}.manager-overview{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -75,3 +75,11 @@ p{line-height:1.55}.muted,small{color:var(--sub)}small{display:block;font-size:.
 .area-status{table-layout:fixed}.area-status th{white-space:normal}.area-status td{white-space:normal;overflow-wrap:anywhere}.area-status th:first-child{width:22%}.area-status th:last-child{width:25%}.area-status .badge{white-space:normal}
 .result-filename{font-size:.85rem;color:var(--sub);overflow-wrap:anywhere;margin:-5px 0 10px}
 @media(max-width:1100px){.evidence-grid .results-grid{grid-template-columns:1fr}}
+
+.request-error{flex-wrap:wrap}.request-error span{flex:1;min-width:8rem}.request-error .button{min-height:31px;padding:4px 10px}
+.queue-filters{margin:0}.report-search{display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+.queue-pagination,.survey-context{display:flex;align-items:center;gap:10px;flex-wrap:wrap;color:var(--sub);font-size:.85rem}
+.queue-pagination{margin-top:14px;justify-content:flex-end}.queue-pagination span{margin-right:auto}
+.survey-context{margin:0 0 12px}.survey-context>span{border-inline-start:1px solid var(--line);padding-inline-start:10px}
+.review-evidence[open]>summary{margin-bottom:12px}
+@media(max-width:475px){.queue-filters>label,.report-search,.report-search label{width:100%}.report-search button{width:100%}.selection-form .button{width:100%}.area-status .badge{min-width:0;padding-inline:5px}}

@@ -1,14 +1,15 @@
+import { isAxiosError } from 'axios'
 import { useState, type FormEvent } from 'react'
 import { ArrowDownRight, BarChart3, CalendarDays, Camera, ChevronRight, ClipboardCheck, Layers, MapPin, ShoppingBasket, Sprout, TriangleAlert, Users } from 'lucide-react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { api, errorMessage, type User } from './api'
-import { Badge, Empty, Header, LinkButton, MetricCards, Panel, Pending, prettyDate, today, useData } from './shared'
+import { api, errorMessage, readTimeout, type User } from './api'
+import { Badge, Empty, Header, isEditable, LinkButton, MetricCards, Panel, Pending, label, prettyDate, today, useData } from './shared'
 import type { Area, Survey } from './types'
 
-export function SurveyRows({rows, dest}: {rows: Survey[]; dest?: string}) {
+function SurveyRows({rows, dest, action}: {rows: Survey[]; dest?: string; action: string}) {
   return rows.length ? <div className="table-wrap"><table><thead><tr><th>Area / section</th><th>Supervisor</th><th>Survey date</th><th>Status</th><th><span className="sr">Open</span></th></tr></thead><tbody>
     {rows.map(s => <tr key={s._id}><td><strong>{s.area_name}</strong><small>{s.section}{s.source==='seeded'?' · Demo':''}</small></td><td>{s.supervisor_name}</td>
-      <td>{prettyDate(s.survey_date)}</td><td><Badge value={s.state}/></td><td><Link className="table-link" to={'/surveys/'+s._id+(dest?'/'+dest:'')}>Open <ArrowDownRight size={15}/></Link></td></tr>)}
+      <td>{prettyDate(s.survey_date)}</td><td><Badge value={s.state}/></td><td><Link className="table-link" to={'/surveys/'+s._id+(dest?'/'+dest:'')}>{action} <ArrowDownRight size={15}/></Link></td></tr>)}
   </tbody></table></div> : <Empty>No surveys match this view.</Empty>
 }
 type AreaSnapshot = {
@@ -17,8 +18,37 @@ type AreaSnapshot = {
 }
 type WorkSurvey = Pick<Survey, '_id'|'area_name'|'review'>
 type Overview = {
-  areas: AreaSnapshot[]; surveys_today: number; ready_for_review: number; harvest_requests: number
-  capture?: WorkSurvey; review?: WorkSurvey; pending: WorkSurvey[]
+  areas: AreaSnapshot[]; surveys_today: number | string; ready_for_review: number | string; harvest_requests: number
+  capture?: WorkSurvey; review?: WorkSurvey; pending: WorkSurvey[]; compatibility?: boolean
+}
+
+type SurveyPageData = {items: Survey[]; total: number}
+
+async function loadOverview(path: string, signal: AbortSignal): Promise<Overview> {
+  try {
+    return (await api.get<Overview>(path,{signal,timeout:readTimeout})).data
+  } catch (error) {
+    if (!isAxiosError(error) || error.response?.status!==404) throw error
+  }
+
+  // Earlier API processes still support the scoped survey and request lists.
+  const [{data:recent},{data:pending}] = await Promise.all([
+    api.get<SurveyPageData>('/surveys?limit=100',{signal,timeout:readTimeout}),
+    api.get<SurveyPageData>('/surveys?state=submitted&limit=5',{signal,timeout:readTimeout}),
+  ])
+  const latest=new Map<string,Survey>()
+  for (const survey of [...recent.items].sort((a,b)=>b.survey_date.localeCompare(a.survey_date))) {
+    if (!latest.has(survey.area_id)) latest.set(survey.area_id,survey)
+  }
+  return {
+    compatibility:true,
+    areas:[...latest.values()].map(survey=>({_id:survey.area_id,survey_id:survey._id,state:survey.state})),
+    surveys_today:recent.total<=recent.items.length?recent.items.filter(survey=>survey.survey_date===today()).length:'—',
+    ready_for_review:'—',
+    harvest_requests:pending.total,
+    capture:recent.items.find(survey=>isEditable(survey.state)&&!survey.images?.length),
+    pending:pending.items,
+  }
 }
 
 function fruitStatus(snapshot?: AreaSnapshot) {
@@ -30,10 +60,12 @@ function fruitStatus(snapshot?: AreaSnapshot) {
 }
 
 export function Dashboard({user, telugu}: {user: User; telugu: boolean}) {
-  const {data: areas, error} = useData<Area[]>('/areas')
-  const {data, error: overviewError} = useData<Overview>('/overview?survey_date='+today())
-  if (error || overviewError || !areas || !data) return <Pending error={error||overviewError}/>
+  const {data: areas, error, reload: reloadAreas} = useData<Area[]>('/areas')
+  const {data, error: overviewError, reload: reloadOverview} = useData<Overview>('/overview?survey_date='+today(),0,loadOverview)
   const manager = user.role==='manager'
+  const heading = <Header title={telugu?(manager?'మేనేజర్ అవలోకనం':'పర్యవేక్షకుడి అవలోకనం'):(manager?'Manager Overview':'Supervisor Overview')}
+    intro={manager?'See key updates from all areas and make harvest decisions.':'Track surveys, review AI results, and manage harvest requests.'}/>
+  if (!areas || !data) return <>{heading}<Panel title="Survey overview"><Pending error={error||overviewError} retry={()=>{reloadAreas();reloadOverview()}}/></Panel></>
   const latest = new Map(data.areas.map(row=>[row._id,row]))
   const fieldChecks = data.areas.flatMap(row=>row.fruit_checks||[])
   const decision = data.review?.review?.candidate_ids?.length ? data.review : undefined
@@ -46,8 +78,9 @@ export function Dashboard({user, telugu}: {user: User; telugu: boolean}) {
       to:decision?'/surveys/'+decision._id+'/review':'/review-send'},
   ]
   return <>
-    <Header title={telugu?(manager?'మేనేజర్ అవలోకనం':'పర్యవేక్షకుడి అవలోకనం'):(manager?'Manager Overview':'Supervisor Overview')}
-      intro={manager?'See key updates from all areas and make harvest decisions.':'Track surveys, review AI results, and manage harvest requests.'}/>
+    {heading}
+    {data.compatibility&&<p className="callout" role="status">Survey details are available. Restart the backend to restore analysis totals.</p>}
+    {(error||overviewError)&&<Pending error={error||overviewError} retry={()=>{reloadAreas();reloadOverview()}}/>}
     <MetricCards items={manager?[
       {icon:MapPin,name:'Total Areas',value:areas.length},
       {icon:Sprout,name:'Fruit Checks Ready',value:fieldChecks.length?fieldChecks.filter(c=>c.disposition==='ready').length:'—',hint:'Bunch findings from the latest survey in each area'},
@@ -79,25 +112,40 @@ export function Dashboard({user, telugu}: {user: User; telugu: boolean}) {
   </>
 }
 
-export function Areas({manager}: {manager: boolean}) {
-  const {data,error}=useData<Area[]>('/areas')
-  const {data: surveys}=useData<{items: Survey[]; total: number}>('/surveys?limit=100&state=submitted')
+export function Areas() {
+  const {data,error,reload}=useData<Area[]>('/areas')
+  const {data: requests}=useData<SurveyPageData>('/surveys?limit=100&state=submitted')
   const [supervisor,setSupervisor]=useState('')
   const [area,setArea]=useState('')
-  if(error||!data)return <Pending error={error}/>
-  const rows=data.filter(a=>(!supervisor||a.supervisor_id===supervisor)&&(!area||a._id===area))
-  return <><Header title={manager?'Supervisors & Land Areas':'Survey Areas'}
-    action={!manager?<LinkButton to='/areas/new'>New survey</LinkButton>:undefined}
-    intro={manager?'Browse reporting assignments and open surveys within your portfolio.':'Open an assigned area to confirm its survey sections.'}/>
-    {manager&&<MetricCards items={[
-      {icon:Users,name:'Supervisors',value:new Set(data.map(a=>a.supervisor_id)).size},
-      {icon:Layers,name:'Land Areas',value:data.length,tone:'green'},
-      {icon:ClipboardCheck,name:'Pending Approvals',value:surveys?.total??'—',tone:'amber'},
-    ]}/>}
-    <Panel title={manager?'My Supervisors':'Land Assignments'}>{manager&&<div className="filters"><label>Supervisor<select value={supervisor} onChange={e=>{setSupervisor(e.target.value);setArea('')}}><option value="">All supervisors</option>{[...new Map(data.map(a=>[a.supervisor_id,a.supervisor_name]))].map(([id,name])=><option value={id} key={id}>{name}</option>)}</select></label><label>Area<select value={area} onChange={e=>setArea(e.target.value)}><option value="">All areas</option>{data.filter(a=>!supervisor||a.supervisor_id===supervisor).map(a=><option value={a._id} key={a._id}>{a.name}</option>)}</select></label></div>}
-    {rows.length?<div className="table-wrap"><table><thead><tr><th>Area</th><th>Supervisor</th><th>Sections</th><th>Pending decisions</th><th>Action</th></tr></thead><tbody>
-      {rows.map(a=><tr key={a._id}><td><strong>{a.name}</strong><small>{a.region} · {a.farm}</small></td><td>{a.supervisor_name}</td><td>{a.sections.join(', ')}</td><td>{surveys&&surveys.total<=surveys.items.length?surveys.items.filter(s=>s.area_id===a._id).length:'—'}</td>
-      <td><Link className="table-link" to={manager?'/reviews?area='+a._id:'/areas/new?area='+a._id}>{manager?'View surveys':'Start survey'}</Link></td></tr>)}</tbody></table></div>:<Empty>No assigned areas match.</Empty>}</Panel></>
+  const assignments=data||[]
+  const supervisors=[...new Map(assignments.map(item=>[item.supervisor_id,item.supervisor_name]))]
+  const filteredAreas=assignments.filter(item=>!supervisor||item.supervisor_id===supervisor)
+  return <>
+    <Header title="Supervisors & Land Areas" intro="View your supervisors and the land areas they manage."/>
+    {!data?<Panel title="My Supervisors"><Pending error={error} retry={reload}/></Panel>:<>
+      <MetricCards items={[
+        {icon:Users,name:'Supervisors',value:supervisors.length},
+        {icon:Layers,name:'Land Areas',value:data.length,tone:'green'},
+        {icon:ClipboardCheck,name:'Pending Approvals',value:requests?.total??'—',tone:'amber'},
+      ]}/>
+      <Panel title="My Supervisors">
+        <div className="filters">
+          <label>Supervisor<select value={supervisor} onChange={e=>{setSupervisor(e.target.value);setArea('')}}><option value="">All supervisors</option>{supervisors.map(([id,name])=><option value={id} key={id}>{name}</option>)}</select></label>
+          <label>Land area<select value={area} onChange={e=>setArea(e.target.value)}><option value="">All areas</option>{filteredAreas.map(item=><option value={item._id} key={item._id}>{item.name}</option>)}</select></label>
+        </div>
+        {filteredAreas.length?<div className="table-wrap"><table><thead><tr><th>Supervisor</th><th>Assigned land areas</th><th>Pending approvals</th><th>Action</th></tr></thead><tbody>
+          {supervisors.map(([id,name])=>{
+            const rows=filteredAreas.filter(item=>item.supervisor_id===id&&(!area||item._id===area))
+            if(!rows.length)return null
+            const count=requests&&requests.total<=requests.items.length?requests.items.filter(item=>rows.some(row=>row._id===item.area_id)).length:'—'
+            const query=new URLSearchParams({supervisor:id,...(area?{area}:{})})
+            return <tr key={id}><td><span className="table-link"><Users size={16}/>{name}</span></td><td>{rows.map(item=>item.name).join(', ')}</td><td>{count}</td>
+              <td><Link className="table-link" to={'/reviews?'+query}>View areas</Link></td></tr>
+          })}
+        </tbody></table></div>:<Empty>No land areas have been assigned.</Empty>}
+      </Panel>
+    </>}
+  </>
 }
 export function SectionMap({area,section}: {area?: Area; section?: string}) {
   if(!area)return <Empty>Select a survey area to view its sections.</Empty>
@@ -106,14 +154,13 @@ export function SectionMap({area,section}: {area?: Area; section?: string}) {
   </div>
 }
 export function NewSurvey() {
-  const {data,error}=useData<Area[]>('/areas')
+  const {data,error,reload}=useData<Area[]>('/areas')
   const [selected,setSelected]=useState(new URLSearchParams(window.location.search).get('area')||'')
   const [section,setSection]=useState('')
   const [msg,setMsg]=useState('')
   const [busy,setBusy]=useState(false)
   const navigate=useNavigate()
-  if(error||!data)return <Pending error={error}/>
-  const area=data.find(item=>item._id===selected)
+  const area=data?.find(item=>item._id===selected)
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const form = new FormData(e.currentTarget)
@@ -121,44 +168,95 @@ export function NewSurvey() {
     try { const {data: survey}=await api.post<Survey>('/surveys',{area_id:selected,section,survey_date:form.get('survey_date'),notes:form.get('notes')});navigate('/surveys/'+survey._id+'/upload') }
     catch(err){setMsg(errorMessage(err))}finally{setBusy(false)}
   }
-  return <><Header title="Survey Area Selection" intro="Choose the region and sections before uploading survey images."/>
+  return <><Header title="Survey Area Selection" intro="Choose the area, section and date for your survey." action={<Link to="/uploads" className="button secondary">Resume a survey</Link>}/>
+    {!data?<Panel title="Survey Details"><Pending error={error} retry={reload}/></Panel>:!data.length?<Panel title="Survey Details"><Empty>No survey areas have been assigned to you.</Empty></Panel>:<>
     <Panel title="Survey Details"><form className="form selection-form" onSubmit={submit}>
       <label>Area<select aria-label="Area" required value={selected} onChange={e=>{setSelected(e.target.value);setSection('')}}><option value="">Select an assigned area</option>{data.map(a=><option key={a._id} value={a._id}>{a.region} / {a.farm}</option>)}</select></label>
-      <label>Section<select aria-label="Section" required value={section} onChange={e=>setSection(e.target.value)}><option value="">Select a section</option>{area?.sections.map(x=><option key={x}>{x}</option>)}</select></label>
+      <label>Section<select aria-label="Section" required disabled={!area} value={section} onChange={e=>setSection(e.target.value)}><option value="">Select a section</option>{area?.sections.map(x=><option key={x}>{x}</option>)}</select></label>
       <label>Survey date<input type="date" name="survey_date" required defaultValue={today()}/></label>
       <label className="wide">Notes<textarea name="notes" rows={1} maxLength={3000} placeholder="Add notes (optional)"/></label>
-      {msg&&<p className="alert" role="alert">{msg}</p>}<button className="button" disabled={busy}>{busy?'Creating…':'Confirm and upload'}</button>
+      {msg&&<p className="alert" role="alert">{msg}</p>}<button className="button" disabled={busy||!area||!section}>{busy?'Creating…':'Confirm and upload'}</button>
     </form></Panel><div className="dashboard-grid plan-grid"><Panel title="Survey Area Map"><SectionMap area={area} section={section}/>{area&&<small>Schematic section layout</small>}</Panel><Panel title="Survey Plan">
-      {area && <dl className="facts"><div><dt>Selected area</dt><dd>{area.region} · {area.farm}</dd></div><div><dt>Total sections</dt><dd>{area.sections.length} ({area.sections.join(", ")})</dd></div><div><dt>Flight height</dt><dd>{area.flight_plan?.altitude_m ?? '—'} m</dd></div><div><dt>Flight duration</dt><dd>{area.flight_plan?.duration_min ?? '—'} min</dd></div><div><dt>Image type</dt><dd>{area.flight_plan?.image_type ?? '—'}</dd></div></dl>}
-    </Panel></div></>
+      {area ? <dl className="facts"><div><dt>Selected area</dt><dd>{area.region} · {area.farm}</dd></div><div><dt>Total sections</dt><dd>{area.sections.length} ({area.sections.join(", ")})</dd></div><div><dt>Flight height</dt><dd>{area.flight_plan?.altitude_m ?? '—'} m</dd></div><div><dt>Flight duration</dt><dd>{area.flight_plan?.duration_min ?? '—'} min</dd></div><div><dt>Image type</dt><dd>{area.flight_plan?.image_type ?? '—'}</dd></div></dl>:<Empty>Select an area to see the survey plan.</Empty>}
+    </Panel></div></>}
+  </>
 }
-export function SurveyList({title, kind, step}: {title: string; kind: 'all'|'reviews'|'decisions'|'plans'; step?: string}) {
-  const [params]=useSearchParams()
-  const initial=params.get('area')||''
+type Queue = 'reports'|'uploads'|'results'|'review-send'|'reviews'|'decisions'|'plans'
+const queueCopy = {
+  reports: {title:'Reports',intro:'Search and open your survey records.',panel:'Survey Records',empty:'No surveys match these filters.',action:'Open'},
+  uploads: {title:'Upload Survey Images',intro:'Resume a survey to add top-view or close-view images.',panel:'Open Surveys',empty:'There are no draft surveys to upload. Start a survey to add images.',action:'Open upload'},
+  results: {title:'AI Analysis Results',intro:'Open a survey to inspect its images, fruit findings and harvest assessment.',panel:'Analysis Surveys',empty:'No surveys match these filters.',action:'View results'},
+  'review-send': {title:'Review & Send to Manager',intro:'Verify the fruit evidence, add notes and submit the harvest request.',panel:'Supervisor Review Queue',empty:'No draft surveys are waiting for review.',action:'Open review'},
+  reviews: {title:'Survey Reviews',intro:'Inspect the evidence and notes submitted by your supervisors.',panel:'Submitted Surveys',empty:'There are no survey reviews waiting for you.',action:'Open review'},
+  decisions: {title:'Harvest Decisions',intro:'Approve, return for recheck, or reject a submitted request.',panel:'Pending Harvest Requests',empty:'There are no harvest requests waiting for a decision.',action:'Open decision'},
+  plans: {title:'Approved Harvest Plans',intro:'See approved harvest work and follow progress.',panel:'Approved Work List',empty:'No approved harvest plans match these filters.',action:'Open plan'},
+}
+const queueSteps: Partial<Record<Queue,string>> = {
+  uploads:'upload',results:'results','review-send':'review',reviews:'review',decisions:'decision',plans:'decision',
+}
+
+export function SurveyList({kind}: {kind: Queue}) {
+  const [params,setParams]=useSearchParams()
+  const area=params.get('area')||''
   const query=params.get('q')||''
-  const [area,setArea]=useState(initial)
-  const [state,setState]=useState('')
-  const [page,setPage]=useState(0)
-  const status=kind==='plans'?'approved':kind==='reviews'||kind==='decisions'?'submitted':state
-  const {data,error}=useData<{items: Survey[];total: number}>('/surveys?limit=25&offset='+page*25+(status?'&state='+status:'')+(area?'&area='+encodeURIComponent(area):'')+(query?'&q='+encodeURIComponent(query):''))
-  const {data: areas}=useData<Area[]>('/areas')
+  const supervisor=params.get('supervisor')||''
+  const closed=['reviews','decisions','plans'].includes(kind)
+  const editable=kind==='uploads'||kind==='review-send'
+  const state=params.get('state')||(editable?'draft':'')
+  const pageParam=Number(params.get('page'))
+  const page=Number.isSafeInteger(pageParam)&&pageParam>=0?pageParam:0
+  const status=kind==='plans'?'approved':closed?'submitted':state
+  const {data: areas,error: areasError,reload: reloadAreas}=useData<Area[]>('/areas')
+  const search=new URLSearchParams({limit:'25',offset:String(page*25)})
+  if(status)search.set('state',status)
+  if(area)search.set('area',area)
+  if(query)search.set('q',query)
+  if(supervisor)search.set('supervisor',supervisor)
+  const {data,error,reload}=useData<SurveyPageData>('/surveys?'+search)
   const plans=kind==='plans'
-  const fullPage=data!=null&&data.total===data.items.length
-  const dates=data?.items.flatMap(s=>s.plan?.approved_date?[s.plan.approved_date]:[]).sort()||[]
-  return <><Header title={title} intro={plans?'See approved harvest work and follow progress.':query?'Survey results for “'+query+'”':undefined} action={title==='Reports'?<LinkButton to="/performance">Model Performance</LinkButton>:undefined}/><div className="filters">
-    <label>Area<select value={area} onChange={e=>{setArea(e.target.value);setPage(0)}}><option value="">All areas</option>{areas?.map(a=><option key={a._id} value={a._id}>{a.name}</option>)}</select></label>
-    {kind==='all'&&<label>Status<select value={state} onChange={e=>{setState(e.target.value);setPage(0)}}><option value="">All statuses</option>{['draft','submitted','recheck','approved','rejected'].map(s=><option key={s}>{s}</option>)}</select></label>}
-  </div>{plans&&<MetricCards items={[
-    {icon:MapPin,name:'Approved Areas',value:fullPage?new Set(data.items.map(s=>s.area_id)).size:'—'},
-    {icon:CalendarDays,name:'Planned Harvest Date',value:fullPage?prettyDate(dates[0]):'—'},
-    {icon:Users,name:'Assigned Supervisors',value:fullPage?new Set(data.items.map(s=>s.supervisor_id)).size:'—',tone:'green'},
-    {icon:ClipboardCheck,name:'Completed Surveys',value:fullPage?data.items.filter(s=>s.plan?.progress==='completed').length:'—',tone:'green'},
-  ]}/>}<div className={plans?'dashboard-grid plan-grid':undefined}><Panel title={plans?'Approved Work List':'Survey Records'}>
-    {!data||error?<Pending error={error}/>:kind==='plans'&&data.items.length?<div className="table-wrap"><table><thead><tr><th>Area / section</th><th>Selected bunches</th><th>Harvest date</th><th>Supervisor</th><th>Execution</th><th>Action</th></tr></thead><tbody>
-      {data.items.map(s=><tr key={s._id}><td>{s.area_name} / {s.section}</td><td>{s.review.candidate_ids?.length??0}</td><td>{prettyDate(s.plan?.approved_date)}</td><td>{s.supervisor_name}</td><td><Badge value={s.plan?.progress||'not_started'}/></td><td><Link to={'/surveys/'+s._id+'/decision'} className="table-link">Open plan</Link></td></tr>)}</tbody></table></div>:
-      <SurveyRows rows={data.items} dest={kind==='decisions'?'decision':kind==='reviews'?'review':step}/>}
-    {data&&data.total>25&&<div className="actions"><button className="button secondary" disabled={!page} onClick={()=>setPage(page-1)}>Previous</button><button className="button secondary" disabled={(page+1)*25>=data.total} onClick={()=>setPage(page+1)}>Next</button></div>}
+  const copy=queueCopy[kind]
+  function filter(name: string, value: string) {
+    const next=new URLSearchParams(params)
+    if(value)next.set(name,value)
+    else next.delete(name)
+    if(name!=='page')next.delete('page')
+    setParams(next)
+  }
+  const scopedAreas=areas?.filter(item=>!supervisor||item.supervisor_id===supervisor)
+  const supervisors=[...new Map(areas?.map(item=>[item.supervisor_id,item.supervisor_name]))]
+  return <>
+    <Header title={copy.title} intro={query?'Survey results for “'+query+'”':copy.intro}
+      action={kind==='reports'?<LinkButton to="/performance">Model Performance</LinkButton>:kind==='uploads'?<LinkButton to="/areas">New survey</LinkButton>:undefined}/>
+    <Panel title="Filters">
+      {(areasError)&&<Pending error={areasError} retry={reloadAreas}/>}
+      <div className="filters queue-filters">
+        {closed&&<label>Supervisor<select value={supervisor} onChange={e=>{
+          const next=new URLSearchParams(params)
+          if(e.target.value)next.set('supervisor',e.target.value);else next.delete('supervisor')
+          next.delete('area');next.delete('page');setParams(next)
+        }}><option value="">All supervisors</option>{supervisors.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>}
+        <label>Area<select value={area} onChange={e=>filter('area',e.target.value)}><option value="">All areas</option>{scopedAreas?.map(item=><option key={item._id} value={item._id}>{item.name}</option>)}</select></label>
+        {!closed&&<label>Status<select value={state} onChange={e=>filter('state',e.target.value)}>{!editable&&<option value="">All statuses</option>}{(editable?['draft','recheck']:['draft','submitted','recheck','approved','rejected']).map(value=><option key={value} value={value}>{label(value)}</option>)}</select></label>}
+        {kind==='reports'&&<form className="report-search" key={query} onSubmit={e=>{e.preventDefault();filter('q',String(new FormData(e.currentTarget).get('q')||'').trim())}}>
+          <label>Find survey<input type="search" name="q" defaultValue={query} maxLength={100} placeholder="Area, section or supervisor"/></label><button className="button secondary">Search</button>
+        </form>}
+      </div>
+    </Panel>
+    {closed&&data&&<MetricCards items={plans?[
+      {icon:ClipboardCheck,name:'Approved Surveys',value:data.total,tone:'green'},
+      {icon:MapPin,name:'Approved Areas',value:data.total===data.items.length?new Set(data.items.map(item=>item.area_id)).size:'—'},
+      {icon:Users,name:'Assigned Supervisors',value:data.total===data.items.length?new Set(data.items.map(item=>item.supervisor_id)).size:'—'},
+      {icon:CalendarDays,name:'Completed Surveys',value:data.total===data.items.length?data.items.filter(item=>item.plan?.progress==='completed').length:'—',tone:'green'},
+    ]:[{icon:ClipboardCheck,name:'Awaiting Decision',value:data.total,tone:'green'}]}/>}
+    <div className={plans?'dashboard-grid plan-grid':undefined}><Panel title={copy.panel}>
+      {!data||error?<Pending error={error} retry={reload}/>:!data.items.length?<Empty>{copy.empty}</Empty>:plans?<div className="table-wrap"><table><thead><tr><th>Area / section</th><th>Selected bunches</th><th>Harvest date</th><th>Supervisor</th><th>Execution</th><th>Action</th></tr></thead><tbody>
+        {data.items.map(survey=><tr key={survey._id}><td>{survey.area_name} / {survey.section}</td><td>{survey.review?.candidate_ids?.length??0}</td><td>{prettyDate(survey.plan?.approved_date)}</td><td>{survey.supervisor_name}</td><td><Badge value={survey.plan?.progress||'not_started'}/></td><td><Link to={'/surveys/'+survey._id+'/decision'} className="table-link">{copy.action}</Link></td></tr>)}
+      </tbody></table></div>:<SurveyRows rows={data.items} dest={queueSteps[kind]} action={copy.action}/>}
+      {data&&(page>0||data.total>25)&&<div className="queue-pagination"><span>Page {page+1} of {Math.max(1,Math.ceil(data.total/25))}</span>
+        <button className="button secondary" disabled={!page} onClick={()=>filter('page',String(page-1))}>Previous</button>
+        <button className="button secondary" disabled={(page+1)*25>=data.total} onClick={()=>filter('page',String(page+1))}>Next</button></div>}
     </Panel>{plans&&<Panel title="Next Steps"><ol className="next-steps">
       <li>Open the approved work for each area.</li><li>Confirm dates with the assigned supervisor.</li><li>Update field progress as work is completed.</li>
-    </ol></Panel>}</div></>
+    </ol></Panel>}</div>
+  </>
 }
