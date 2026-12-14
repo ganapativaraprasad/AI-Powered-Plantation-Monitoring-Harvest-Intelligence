@@ -121,7 +121,8 @@ def main():
                 page.get_by_role("link", name="Open results").click()
                 expect(page.get_by_role("heading", name="Top View Result")).to_be_visible()
                 assert gemini.return_value.models.generate_content.call_count == 2
-            expect(page.get_by_text("Trees Counted", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="Tree count", exact=True)).to_have_attribute("aria-pressed", "true")
+            expect(page.get_by_text("Completed live scans", exact=True)).to_be_visible()
             expect(page.get_by_text("Coconut", exact=True)).to_be_visible()
             expect(page.get_by_role("heading", name="Close View Result")).to_have_count(0)
             page.get_by_text("Annotated view", exact=True).click()
@@ -130,6 +131,9 @@ def main():
             page.screenshot(path=args.screenshot_dir / "tree-desktop.png")
 
             page.get_by_role("link", name="Upload images", exact=True).last.click()
+            page.get_by_role("button", name="Show Gemini settings").click()
+            expect(page.get_by_label("Model", exact=True)).to_have_value("gemini-3.5-flash-lite")
+            expect(page.get_by_role("option", name="Automatic", exact=False)).to_have_count(0)
             close = BytesIO()
             Image.new("RGB", (140, 140), "orange").save(close, "JPEG")
             extra = BytesIO()
@@ -143,15 +147,20 @@ def main():
             page.once("dialog", lambda dialog: dialog.accept())
             page.get_by_role("button", name="Remove alternate.webp").click()
             expect(page.get_by_role("img", name="alternate.webp")).to_have_count(0)
-            page.get_by_role("button", name="Analyze fruit images").click()
+            with page.expect_request(lambda request: request.url.endswith("/fruit/analyze-batch") and request.method=="POST") as submitted:
+                page.get_by_role("button", name="Analyze fruit images").click()
+            assert submitted.value.post_data_json["model"] == "gemini-3.5-flash-lite"
             expect(page.get_by_role("link", name="Open results")).to_be_visible(timeout=12000)
             page.get_by_role("link", name="Open results").click()
             expect(page.get_by_role("heading", name="Fruit Details")).to_be_visible()
             expect(page.get_by_role("heading", name="Harvest Details")).to_be_visible()
-            expect(page.get_by_role("heading", name="Top View Result")).to_be_visible()
             expect(page.get_by_role("heading", name="Close View Result")).to_be_visible()
-            assert page.get_by_role("heading", name="Top View Result").bounding_box()["y"] < page.get_by_role(
-                "heading", name="Close View Result").bounding_box()["y"]
+            expect(page.get_by_role("heading", name="Top View Result")).to_have_count(0)
+            page.get_by_role("button", name="Tree count", exact=True).click()
+            expect(page.get_by_role("heading", name="Top View Result")).to_be_visible()
+            expect(page.get_by_role("heading", name="Fruit Details")).to_have_count(0)
+            page.get_by_role("button", name="Fruit & harvest", exact=True).click()
+            expect(page.get_by_role("heading", name="Fruit Details")).to_be_visible()
             results_url=page.url
             page.screenshot(path=args.screenshot_dir / "results.png")
             page.get_by_role("link", name="Review & send", exact=True).last.click()
@@ -205,8 +214,10 @@ def main():
             mobile.get_by_role("link",name="Survey Areas").click()
             expect(mobile.get_by_role("heading",name="Survey Area Selection")).to_be_visible()
             mobile.goto(results_url, wait_until="domcontentloaded")
-            expect(mobile.get_by_role("heading", name="Top View Result")).to_be_visible()
             expect(mobile.get_by_role("heading", name="Fruit Details")).to_be_visible()
+            mobile.get_by_role("button", name="Tree count", exact=True).click()
+            expect(mobile.get_by_role("heading", name="Top View Result")).to_be_visible()
+            expect(mobile.get_by_role("heading", name="Fruit Details")).to_have_count(0)
             assert mobile.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             mobile.screenshot(path=args.screenshot_dir / "results-mobile.png")
             assert not errors,errors
