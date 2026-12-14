@@ -1,0 +1,1 @@
+Examples are independently labelled training comparisons, separate from targets. Use only examples relevant to a visible indicator and cite those IDs in reference_images_used. A generic damaged label does not identify a pest or infection. BBC examples support BBC comparison only; don't convert another taxonomy to BBC. Never cite an example in a target evidence field.

@@ -1,0 +1,57 @@
+[
+  {
+    "reference_id": "FIG1-D",
+    "label": "Unripe",
+    "source_document": "Oil Palm Fruits Dataset in Plantations for Harvest Estimation Using Digital Census and Smartphone",
+    "doi": "10.1038/s41597-025-05227-x",
+    "page": 2,
+    "figure": "1d",
+    "description": "Figure 1d shows a compact bunch of dark glossy fruitlets.",
+    "verification_status": "Article annotation visually reviewed; text description only",
+    "license": "CC BY-NC-ND 4.0"
+  },
+  {
+    "reference_id": "FIG1-C",
+    "label": "Underripe",
+    "source_document": "Oil Palm Fruits Dataset in Plantations for Harvest Estimation Using Digital Census and Smartphone",
+    "doi": "10.1038/s41597-025-05227-x",
+    "page": 2,
+    "figure": "1c",
+    "description": "Figure 1c shows a partly obstructed bunch with mixed dark reddish and purplish-looking fruitlets.",
+    "verification_status": "Article annotation visually reviewed; text description only",
+    "license": "CC BY-NC-ND 4.0"
+  },
+  {
+    "reference_id": "FIG1-B",
+    "label": "Ripe",
+    "source_document": "Oil Palm Fruits Dataset in Plantations for Harvest Estimation Using Digital Census and Smartphone",
+    "doi": "10.1038/s41597-025-05227-x",
+    "page": 2,
+    "figure": "1b",
+    "description": "Figure 1b shows closely packed glossy reddish to maroon fruitlets.",
+    "verification_status": "Article annotation visually reviewed; text description only",
+    "license": "CC BY-NC-ND 4.0"
+  },
+  {
+    "reference_id": "FIG1-E",
+    "label": "Flower",
+    "source_document": "Oil Palm Fruits Dataset in Plantations for Harvest Estimation Using Digital Census and Smartphone",
+    "doi": "10.1038/s41597-025-05227-x",
+    "page": 2,
+    "figure": "1e",
+    "description": "Figure 1e shows a pale-green elongated inflorescence partly enclosed by fibrous material.",
+    "verification_status": "Article annotation visually reviewed; text description only",
+    "license": "CC BY-NC-ND 4.0"
+  },
+  {
+    "reference_id": "FIG1-A",
+    "label": "Abnormal",
+    "source_document": "Oil Palm Fruits Dataset in Plantations for Harvest Estimation Using Digital Census and Smartphone",
+    "doi": "10.1038/s41597-025-05227-x",
+    "page": 2,
+    "figure": "1a",
+    "description": "Figure 1a shows dark clustered material and a conspicuously irregular structure among pale elongated forms.",
+    "verification_status": "Article annotation visually reviewed; text description only",
+    "license": "CC BY-NC-ND 4.0"
+  }
+]

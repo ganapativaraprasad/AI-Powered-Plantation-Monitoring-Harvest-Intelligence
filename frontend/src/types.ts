@@ -1,0 +1,22 @@
+export type Area = { _id: string; name: string; region: string; farm: string; sections: string[];
+  supervisor_id: string; supervisor_name: string; source: string; flight_plan?: { altitude_m: number; duration_min: number; image_type: string } }
+export type ImageRecord = { _id: string; name: string; view: 'top' | 'close'; captured_on?: string; bytes: number }
+export type Survey = { _id: string; area_id: string; area_name: string; section: string; survey_date: string; state: string;
+  source: string; supervisor_id: string; supervisor_name: string; images: ImageRecord[]; notes: string; manager_notes?: string;
+  review: { notes?: string; candidate_ids?: string[]; proposed_date?: string };
+  plan?: { approved_date: string; progress: string }; history: { action: string; notes: string; user: string; at: string }[] }
+export type Timing = { status?: string; broad_horizon?: string; estimated_days_min?: number | null; estimated_days_max?: number; harvest_window_start?: string;
+  harvest_window_end?: string; suggested_harvest_date?: string; recommended_reinspection_date?: string; harvest_estimation_limitations?: string[]; conditional_on_attachment?: boolean }
+export type FruitRecord = { filename?: string; serving_model?: string; prompt_version?: string; analysis_mode?: string; customization_method?: string; options?: {model?: string};
+  validated_maturity?: string; validated_harvest_status?: string; harvest_disposition?: string; validated_detachment?: string; validated_kernel_health?: string;
+  validated_cavity_summary?: string; requires_review?: boolean; flags?: string[]; error?: string;
+  individual_bunches?: FruitRecord[]; source_region?: {source_pixels?: number[]}; fruit_intelligence?: {fruit_condition?: string; attention_required?: boolean; harvest_time?: Timing};
+  assessment?: {fruit_identification?: string; development_stage?: string; visible_fruit_health?: string; disease_symptoms?: string; suspected_disease?: string;
+    pest_damage?: string; physical_damage?: string; severity?: string; ripening_condition?: string; detailed_observations?: string[];
+    recommendations?: string[]; recommended_harvest_action?: string} }
+export type Result = { _id: string; kind: 'fruit'|'tree'; source: string; image_ids: string[]; analysis_status: string; error?: string;
+  record?: FruitRecord & { is_mock?: boolean; total_tree_count?: number; annotated_image_url?: string } }
+export type Candidate = {id: string; label: string; maturity: string; readiness: string; source: string}
+export type Job = { _id: string; kind: string; status: string; total: number; done: number; failed: number; active: boolean }
+export type SurveyDetail = {survey: Survey; results: Result[]; candidates: Candidate[]; job?: Job }
+export type Notice = { _id: string; survey_id: string; message: string; read: boolean; created_at: string }

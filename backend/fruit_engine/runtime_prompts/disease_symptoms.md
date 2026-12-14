@@ -1,0 +1,1 @@
+Describe directly visible fungal-like growth, discoloration or decay with cited regions. Surface appearance does not establish tissue softness, internal infection or a pathogen. Colour change around diseased areas cannot establish overripeness. Set a suggested cause to null if the image gives no basis. Inspect visibly intact fruit separately.

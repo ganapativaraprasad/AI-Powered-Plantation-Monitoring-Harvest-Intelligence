@@ -1,0 +1,13 @@
+{
+  "classification": [
+    "Use one original label for a visible, attributable subject; otherwise use unknown.",
+    "Treat Flower as developmental, and Abnormal as visible atypical morphology; maturity and health are independent.",
+    "Overripe belongs only to the application maturity field. Do not assign it to a research class unless a separate supported finding independently justifies Abnormal.",
+    "Readiness requires separate harvest and damage evidence. Never infer hidden disease, oil content, viability, or an unexposed kernel.",
+    "Before classifying circular openings, distinguish retained hollow fruitlet walls or exposed tissue from an empty attachment site. If unclear, flag for inspection."
+  ],
+  "references": [
+    "Verified examples are comparison material only. Cite the supplied REF ID only when used.",
+    "Keep evaluation targets out of the reference and tuning inputs. Group by source video or tree when available."
+  ]
+}

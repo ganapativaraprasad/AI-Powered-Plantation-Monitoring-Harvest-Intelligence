@@ -1,0 +1,1 @@
+Python derives field-duration and verified same-bunch historical forecasts. Images and uncalibrated history alone do not justify exact days or dates. If a BBC comparison module was not supplied, leave all BBC fields unknown or empty. Already harvested or flowering subjects do not receive a future timing estimate. Do not express numeric days or calendar dates in the response.

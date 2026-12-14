@@ -1,0 +1,48 @@
+import axios from 'axios'
+
+export const api = axios.create({
+  baseURL: import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1', withCredentials: true,
+})
+let token: string | null = null
+export type User = { _id: string; name: string; email: string; role: 'supervisor' | 'manager' }
+type Session = { user: User; access_token: string }
+let renewing: Promise<User> | null = null
+export function refreshSession() {
+  renewing ??= api.post<Session>('/auth/refresh').then(({ data }) => {
+    token = data.access_token
+    return data.user
+  }).finally(() => { renewing = null })
+  return renewing
+}
+api.interceptors.request.use(config => {
+  if (token) config.headers.Authorization = 'Bearer ' + token
+  return config
+})
+api.interceptors.response.use(response => response, async error => {
+  const config = error.config as typeof error.config & { retried?: boolean }
+  if (error.response?.status !== 401 || !config || config.retried || config.url?.includes('/auth/')) throw error
+  config.retried = true
+  try { await refreshSession() } catch {
+    token = null
+    window.dispatchEvent(new Event('plantation:expired'))
+    throw error
+  }
+  return api.request(config)
+})
+export async function login(email: string, password: string) {
+  const { data } = await api.post<Session>('/auth/login', { email, password })
+  token = data.access_token
+  return data.user
+}
+export async function logout() {
+  await api.post('/auth/logout')
+  token = null
+}
+export function errorMessage(error: unknown) {
+  if (axios.isAxiosError(error)) {
+    const detail: unknown = error.response?.data?.detail
+    return typeof detail === 'string' ? detail : Array.isArray(detail)
+      ? detail.map(item => item.msg).join(' ') : 'The application server could not be reached.'
+  }
+  return error instanceof Error ? error.message : 'The action could not be completed.'
+}

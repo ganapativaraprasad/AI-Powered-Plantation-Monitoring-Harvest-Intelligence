@@ -1,0 +1,1 @@
+Show internal_seed_health, kernel_condition and internal_tissue_damage as unknown when tissue is not directly visible. Intact shell, a fruit wall and exposed mesocarp do not reveal the kernel condition. Do not infer viability, hidden damage, softness or internal infection.

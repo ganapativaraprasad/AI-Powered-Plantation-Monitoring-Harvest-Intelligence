@@ -1,0 +1,5 @@
+# BBC harvest estimation
+
+The runtime instruction is in [bbc_timing.md](../runtime_prompts/bbc_timing.md). It applies to one visible oil palm bunch with adequate visibility. B1 means within about one month and B2, B3 and B4 mean about two, three and four months. The app requires a matching permitted training reference, cited by its REF ID, and current-target visual evidence beyond colour. It never converts an estimated monthly class into days or exact calendar dates. [SawitMVC study](https://pmc.ncbi.nlm.nih.gov/articles/PMC13320392/) · [Dataset record](https://zenodo.org/records/20336323)
+
+A verified field readiness record can support zero days once attachment and review findings are resolved. Expert-verified duration bounds use a documented flowering, pollination or verified previous-observation anchor. Dated prior views are separate from current target evidence. Python computes dates. If attachment is unclear, independently supported dates are explicitly conditional. Already harvested fruit receives no future estimate.

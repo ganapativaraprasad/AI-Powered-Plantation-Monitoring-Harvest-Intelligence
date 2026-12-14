@@ -1,0 +1,92 @@
+{
+  "title": "Oil Palm Fruits Dataset in Plantations for Harvest Estimation Using Digital Census and Smartphone",
+  "doi": "10.1038/s41597-025-05227-x",
+  "authors": "Suharjito, Naftali, Hugo, Priyadi, Asrol and Utama (2025)",
+  "version": "1.1.0",
+  "setting": "Central Kalimantan, Indonesia. On-tree bunches and flowers photographed in plantation conditions.",
+  "classes": [
+    {
+      "label": "Unripe",
+      "definition": "Initial fruit development class.",
+      "example": "Figure 1d shows a compact bunch of dark glossy fruitlets.",
+      "indicators": "Compare overall bunch and attachment appearance with the example; the paper supplies no decision thresholds.",
+      "confusions": "Dark fruitlets, shade and glare can obscure differences from underripe.",
+      "limitations": "Color alone is insufficient.",
+      "source": "p. 1 and p. 2, Fig. 1d"
+    },
+    {
+      "label": "Underripe",
+      "definition": "Transitional fruit development class.",
+      "example": "Figure 1c shows a partly obstructed bunch with mixed dark reddish and purplish-looking fruitlets.",
+      "indicators": "Use multiple visible developmental cues and state uncertainty when only color is clear.",
+      "confusions": "Overlap with early dark fruit and the red ripe example.",
+      "limitations": "No published color or detachment thresholds.",
+      "source": "p. 1 and p. 2, Fig. 1c"
+    },
+    {
+      "label": "Ripe",
+      "definition": "Mature fruit that the researchers describe as ready for harvest in their dataset setting.",
+      "example": "Figure 1b shows closely packed glossy reddish to maroon fruitlets.",
+      "indicators": "Compare multiple observable features; application harvest readiness needs its own attachment and damage assessment.",
+      "confusions": "Reddish fruit can also occur in the underripe example or under different lighting.",
+      "limitations": "A dataset label does not authorize harvest. Overripe has no dataset class.",
+      "source": "pp. 1–2, Fig. 1b"
+    },
+    {
+      "label": "Flower",
+      "definition": "Flowering developmental structure.",
+      "example": "Figure 1e shows a pale-green elongated inflorescence partly enclosed by fibrous material.",
+      "indicators": "Look for flowering structures in place of developed fruitlets.",
+      "confusions": "Fibrous surroundings and irregular forms may resemble the Abnormal panel.",
+      "limitations": "Flower is a developmental class, outside fruit maturity and health grading.",
+      "source": "pp. 1–2, Fig. 1e"
+    },
+    {
+      "label": "Abnormal",
+      "definition": "Atypical fruit appearance or irregularity with cause unconfirmed.",
+      "example": "Figure 1a shows dark clustered material and a conspicuously irregular structure among pale elongated forms.",
+      "indicators": "Identify an actual departure from normal visible fruit structure; separate observed morphology from inferred cause.",
+      "confusions": "Obstruction and flowers may look irregular. The illustrated abnormal case is not a universal template.",
+      "limitations": "No disease, pest, severity, or kernel labels.",
+      "source": "pp. 1–2, Fig. 1a"
+    }
+  ],
+  "limitations": [
+    "Partial framing, low contrast, occlusion and blur can make classes visually similar (pp. 3–4, Fig. 4).",
+    "The source focuses on unharvested plantation subjects and smartphone video of 1–3 m trees (pp. 2–3, 7).",
+    "Figure appearances are descriptive examples. The paper does not publish explicit maturity thresholds for these classes.",
+    "The paper describes five visual classes and field imagery (pp. 1–4, 7; Figs. 1 and 4). It does not supply per-image verified time-to-harvest labels, local grade cutoffs, or confirmed disease, pest or kernel outcomes."
+  ],
+  "dataset": {
+    "doi": "10.57760/SCIENCEDB.12647",
+    "version": "V3",
+    "license": "CC BY 4.0",
+    "reported_counts": {
+      "Unripe": [
+        4990,
+        1699,
+        764
+      ],
+      "Underripe": [
+        1324,
+        298,
+        181
+      ],
+      "Ripe": [
+        2354,
+        443,
+        192
+      ],
+      "Flower": [
+        1121,
+        251,
+        182
+      ],
+      "Abnormal": [
+        418,
+        205,
+        81
+      ]
+    }
+  }
+}

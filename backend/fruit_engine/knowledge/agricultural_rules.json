@@ -1,0 +1,54 @@
+{
+  "version": "1.0.0",
+  "rules": [
+    {
+      "source": "https://agritech.tnau.ac.in/agriculture/oilseeds_oilpalm.html",
+      "applicability": "Oil palm field harvest after anthesis, subject to local grading",
+      "limitation": "Do not turn field guidance into a photograph-to-days rule",
+      "status": "source-reviewed",
+      "rule": "TNAU describes ripening around six months after anthesis in its production guidance. Use only as contextual information unless a local expert verifies timing for this variety and site."
+    },
+    {
+      "source": "https://epubs.icar.org.in/index.php/IndHort/article/view/88462",
+      "applicability": "Field assessment of oil palm bunch maturity",
+      "limitation": "Colour is cultivar- and lighting-sensitive. Detached fruitlets must be anatomically credible.",
+      "status": "source-reviewed",
+      "rule": "Combine colour, genuine fruit shedding and texture where visible. Evaluate immature and overripe appearances separately."
+    },
+    {
+      "source": "https://www.celkau.in/crops/plantation/oilpalm/bunchrot.php",
+      "applicability": "Visible bunch rot symptoms in Elaeis guineensis",
+      "limitation": "Mycelial-looking growth or wet brown tissue is not a pathogen identification.",
+      "status": "source-reviewed",
+      "rule": "Record visible whitish or pinkish threads and localized wet or brown deterioration as possible symptoms."
+    },
+    {
+      "source": "https://www.mdpi.com/2309-608X/12/1/31",
+      "applicability": "Reported white fruit rot in Colombian OxG hybrids",
+      "limitation": "Study-specific host and site. No general diagnostic rule.",
+      "status": "source-reviewed",
+      "rule": "Report visible growth and deterioration; do not identify a fungal cause from resemblance alone."
+    },
+    {
+      "source": "https://pmc.ncbi.nlm.nih.gov/articles/PMC13320392/",
+      "applicability": "SawitMVC field-estimated BBC maturity in sampled Indonesian plantations",
+      "limitation": "Estimated months, not observed actual harvest days; domain transfer unvalidated.",
+      "status": "source-reviewed",
+      "rule": "Compare B1–B4 only with corresponding permitted, expertly annotated fruit regions."
+    },
+    {
+      "source": "https://niphm.gov.in/IPMPackages/Oilpalm.pdf",
+      "applicability": "Potential pest IPM source",
+      "limitation": "Source inaccessible during implementation",
+      "status": "not verified",
+      "rule": ""
+    },
+    {
+      "source": "https://theplanter.com.my/wp-content/uploads/2022/09/Application-Methods-of-Coumatetralyl-Baits-to-Control-Rattus-rattus-diardii-in-High-Infestation-Areas-March-2021.pdf#page=4",
+      "applicability": "Published feeding damage illustration",
+      "limitation": "Visual similarity cannot establish a pest species.",
+      "status": "source-reviewed",
+      "rule": "Describe retained fruitlet walls and missing flesh when visible. Differentiate feeding cavities and empty sockets."
+    }
+  ]
+}

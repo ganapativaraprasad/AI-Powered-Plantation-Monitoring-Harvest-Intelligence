@@ -1,0 +1,7 @@
+-r ../requirements.txt
+fastapi>=0.115,<1
+uvicorn>=0.32,<1
+pymongo>=4.10,<5
+PyJWT>=2.10,<3
+argon2-cffi>=23,<26
+python-multipart>=0.0.20,<1
