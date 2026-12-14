@@ -110,6 +110,8 @@ function Findings({results, images, id}: {results: Result[]; images: ImageRecord
 function UploadStage({detail,reload}: {detail: SurveyDetail;reload:()=>void}) {
   const s=detail.survey
   const {data: models,error:modelError}=useData<{default: string; models:{id:string;name:string}[]}>('/fruit/models')
+  const {data: treeStatus}=useData<{provider: string; is_mock: boolean; error?: string}>('/tree-count/status')
+  const treeUnavailable=treeStatus?.provider==='disabled'||Boolean(treeStatus?.error)
   const [date,setDate]=useState(s.survey_date)
   const [config,setConfig]=useState<Config>(initialConfig)
   const [selected,setSelected]=useState<string[]>([])
@@ -179,15 +181,17 @@ function UploadStage({detail,reload}: {detail: SurveyDetail;reload:()=>void}) {
     {(busy||notice)&&<div className="callout" role="status">{notice||'Processing…'}{busy&&progress>0&&<progress max={1} value={progress}/>}</div>}
     <div className="dashboard-grid">{(['top','close'] as const).map(view=>{
       const photos=s.images.filter(i=>i.view===view)
-      return <Panel key={view} title={view==='top'?'Top View Images':'Close View Images'} sub={view==='top'?'Overhead images for the tree-count provider.':'Oil palm fruit photos for Gemini assessment.'}>
+      const treeMessage=treeStatus?.error||(treeStatus?.provider==='disabled'?'Tree counting is disabled on this server.':undefined)
+      return <Panel key={view} title={view==='top'?'Top View Images':'Close View Images'} sub={view==='top'?'Overhead images for tree counting.':'Oil palm fruit photos for Gemini assessment.'}>
+        {view==='top'&&(treeMessage?<p className="alert" role="status">{treeMessage}</p>:treeStatus&&<p className="upload-mode">Tree counting · <strong>{treeStatus.is_mock?'Demo counts':'Gemini'}</strong></p>)}
         <label className={'drop '+(drag===view?'drag': '')} onDragOver={e=>{e.preventDefault();setDrag(view)}} onDragLeave={()=>setDrag('')} onDrop={e=>{e.preventDefault();setDrag('');void upload(e.dataTransfer.files,view)}}>
           <CloudUpload size={28}/><strong>Drop images here or browse</strong><span>JPEG, PNG or WebP · 20 MB each</span><input aria-label={view==='top'?'Upload top-view images':'Upload close-view images'} disabled={busy||locked} type="file" multiple accept="image/jpeg,image/png,image/webp" onChange={e=>{void upload(e.target.files,view);e.target.value=''}}/>
         </label>
         <div className="upload-list">{photos.map(item=><div className="upload-row" key={item._id}><Thumb survey={s._id} image={item}/><div><strong>{item.name}</strong><small>{prettyDate(item.captured_on)} · {Math.ceil(item.bytes/1024)} KB</small>
           <label className="check"><input type="checkbox" disabled={locked} checked={selected.includes(item._id)} onChange={e=>setSelected(v=>e.target.checked?[...v,item._id]:v.filter(x=>x!==item._id))}/> Include in selection</label>
-          {attempted.get(item._id)?.analysis_status==='failed'&&<button className="text-button" disabled={busy||locked} onClick={()=>void start(view,item._id)}>Retry failed image</button>}</div>
+          {attempted.get(item._id)?.analysis_status==='failed'&&<button className="text-button" disabled={busy||locked||(view==='top'&&treeUnavailable)} onClick={()=>void start(view,item._id)}>Retry failed image</button>}</div>
           <button className="icon-button" aria-label={'Remove '+item.name} disabled={locked||busy||attempted.has(item._id)} onClick={()=>void remove(item)}><X size={17}/></button></div>)}</div>
-        <button className="button" disabled={busy||locked||!photos.length} onClick={()=>void start(view)}>{view==='top'?'Run tree count':'Analyze fruit images'}</button>
+        <button className="button" disabled={busy||locked||!photos.length||(view==='top'&&treeUnavailable)} onClick={()=>void start(view)}>{view==='top'?'Run tree count':'Analyze fruit images'}</button>
       </Panel>
     })}</div>
     <Panel title="Survey Details"><div className="survey-details">

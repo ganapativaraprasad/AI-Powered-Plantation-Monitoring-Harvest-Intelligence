@@ -18,6 +18,7 @@ from .auth import role, user_required
 from .database import now
 from .engine import LABELS, StoredEvaluation, evaluate, evaluate_harvest_time
 from .surveys import editable, get_survey, revise, stored_image
+from .tree_counting import GeminiTreeProvider
 
 router = APIRouter(tags=["Analysis"])
 
@@ -185,8 +186,12 @@ def submit(request, data, user, kind):
     images = [stored_image(survey, key) for key in dict.fromkeys(data.image_ids)]
     if not images or any(item["view"] != ("top" if kind == "tree" else "close") for item in images):
         raise HTTPException(422, "Choose images from the matching category.")
-    if kind == "tree" and not app.state.tree:
-        raise HTTPException(503, "Tree counting is disabled.")
+    if kind == "tree":
+        provider = app.state.tree
+        if not provider:
+            raise HTTPException(503, "Tree counting is disabled.")
+        if isinstance(provider, GeminiTreeProvider) and provider.configuration_error:
+            raise HTTPException(503, provider.configuration_error)
     if kind == "tree" and data.retry_result_id:
         if len(images) != 1:
             raise HTTPException(422, "A tree-count retry requires exactly one image.")
@@ -253,7 +258,10 @@ def tree(data: TreeRun, request: Request, user=Depends(user_required)):
 @router.get("/tree-count/status")
 def tree_status(request: Request, user=Depends(user_required)):
     provider = request.app.state.tree
-    return {"provider": provider.name if provider else "disabled", "is_mock": bool(provider and provider.name == "mock")}
+    status = {"provider": provider.name if provider else "disabled", "is_mock": bool(provider and provider.name == "mock")}
+    if isinstance(provider, GeminiTreeProvider) and provider.configuration_error:
+        status["error"] = provider.configuration_error
+    return status
 
 
 @router.get("/jobs/{ident}")

@@ -32,6 +32,21 @@ class StubEngine(FruitEngine):
                 "fruit_intelligence": {"fruit_condition": "Good", "harvest_time": {"status": "insufficient_evidence"}}}
 
 
+class TreeCredentialTests(unittest.TestCase):
+    def test_override_and_missing_credentials(self):
+        settings = Settings()
+        settings.tree_provider = "gemini"
+        engine = StubEngine()
+        settings.tree_gemini_api_key = "tree-override-fixture"
+        with patch.object(engine, "settings") as fruit_settings:
+            self.assertFalse(create_app(settings, engine).state.tree.configuration_error)
+            fruit_settings.assert_not_called()
+
+        settings.tree_gemini_api_key = ""
+        with patch.object(engine, "settings", return_value=SimpleNamespace(api_key="")):
+            self.assertIn("GEMINI_API_KEY", create_app(settings, engine).state.tree.configuration_error)
+
+
 @unittest.skipUnless(os.getenv("RUN_MONGO_TESTS") == "1", "set RUN_MONGO_TESTS=1 with local MongoDB")
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
@@ -121,7 +136,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(self.app.state.db.surveys.find_one({"_id":ident})["history"])
 
     def test_gemini_tree_job_persists_scoped_jpeg_and_stops_on_quota(self):
-        self.app.state.tree = provider_for("gemini", "tree-only-fixture")
+        self.settings.tree_provider = "gemini"
+        self.settings.tree_gemini_api_key = ""
+        with patch.object(self.engine, "settings", return_value=SimpleNamespace(api_key="shared-gemini-fixture")):
+            self.app.state.tree = create_app(self.settings, self.engine).state.tree
         supervisor = self.login("supervisor")
         manager = self.login("manager")
         survey = self.client.post("/api/v1/surveys", headers=supervisor, json={
@@ -154,7 +172,7 @@ class WorkflowTests(unittest.TestCase):
             done = self.wait_job(job.json()["_id"], supervisor)
             self.assertEqual((done["status"], done["done"], done["failed"]), ("partial", 4, 3))
             self.assertEqual(generate.call_count, 4)
-            self.assertEqual(gemini.call_args.kwargs["api_key"], "tree-only-fixture")
+            self.assertEqual(gemini.call_args.kwargs["api_key"], "shared-gemini-fixture")
             self.assertEqual(generate.call_args.kwargs["model"], "gemini-3.5-flash-lite")
 
         rows = self.client.get("/api/v1/tree-count/results", headers=supervisor,

@@ -2,7 +2,7 @@
 
 The survey worker calls a `TreeProvider` from `backend/app/tree_counting.py`. The `gemini` provider calls `TreeCounter.predict()` in `backend/tree_count/`, which loads its own prompts and knowledge files. Gemini 3.5 Flash-Lite runs V5 crown detection, species classification, and selective species verification. The engine removes duplicates within each image and generates the numbered JPEG locally.
 
-Set `TREE_COUNT_PROVIDER=mock` in `backend/.env` for deterministic demo counts, or `disabled` to turn tree counting off. For live inference, set `TREE_COUNT_PROVIDER=gemini` and `TREE_COUNT_GEMINI_API_KEY` in the same ignored file, then restart the API. The server uses a separate key for fruit analysis. Click **Run tree count** only for images approved for submission to Gemini.
+Set `TREE_COUNT_PROVIDER=gemini` in `backend/.env`, then restart the API. Tree counting uses the same `GEMINI_API_KEY` as fruit analysis, from the process environment or the project root `.env`. Set `TREE_COUNT_GEMINI_API_KEY` in `backend/.env` or the process environment only when tree counting uses a separate Google project. When both use the same Google project, its quotas apply to both features. Use `mock` for deterministic demo counts or `disabled` to turn tree counting off.
 
 1. Upload JPEG, PNG or WebP to `POST /api/v1/surveys/{survey_id}/images` as multipart `image` with `view=top` and optional `captured_on`.
 2. Call `POST /api/v1/tree-count/analyze` with the survey ID and stored image IDs. The worker resolves the authorized GridFS image.

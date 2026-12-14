@@ -29,6 +29,7 @@ def main():
     settings.database = "plantation_browser_" + uuid4().hex
     settings.secret = token_urlsafe(48)
     settings.secure_cookie = False
+    settings.tree_provider = "mock"
     settings.origins = (*settings.origins, args.frontend_url)
     passwords = {role: token_urlsafe(24) for role in ("supervisor", "manager")}
     app = create_app(settings, StubEngine())

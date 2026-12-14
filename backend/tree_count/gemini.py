@@ -70,7 +70,7 @@ def retry_after_seconds(response):
 class GeminiAnalyzer:
     def __init__(self, model, api_key, *, on_retry=None):
         if not api_key:
-            raise GeminiFailure("Set TREE_COUNT_GEMINI_API_KEY in backend/.env.", stop_batch=True)
+            raise GeminiFailure("Gemini credentials are missing for tree counting.", stop_batch=True)
         self.model = model
         self.on_retry = on_retry
         self.requests = 0
