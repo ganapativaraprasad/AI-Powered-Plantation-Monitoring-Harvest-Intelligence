@@ -24,6 +24,9 @@ from backend.tree_count.tests.test_v5 import crown, label, response as gemini_re
 
 
 class StubEngine(FruitEngine):
+    def resolve_config(self, config):
+        return config
+
     def analyze(self, images, config, capture_date):
         return {"filename": images[0].filename, "serving_model": "fixture",
                 "analysis_mode": config.mode, "assessment": {"fruit_identification": "oil palm"},
@@ -45,6 +48,31 @@ class TreeCredentialTests(unittest.TestCase):
         settings.tree_gemini_api_key = ""
         with patch.object(engine, "settings", return_value=SimpleNamespace(api_key="")):
             self.assertIn("GEMINI_API_KEY", create_app(settings, engine).state.tree.configuration_error)
+
+
+class FruitModelAccessTests(unittest.TestCase):
+    def test_automatic_fallback_is_key_specific_and_explicit_models_are_checked(self):
+        from backend.app.analysis import Run
+        from backend.app.engine import AnalysisError
+
+        engine = FruitEngine()
+        settings = SimpleNamespace(api_key="first-key", model="gemini-4-hydrogen", fallback_model="gemini-3.5-flash-lite")
+        run = Run(survey_id="test", image_ids=["image"])
+        with patch.object(engine, "settings", return_value=settings), patch(
+            "backend.app.engine.generation_models", side_effect=[
+                frozenset({"gemini-3.5-flash-lite"}), frozenset({"gemini-4-hydrogen"}),
+            ],
+        ) as list_models:
+            self.assertEqual(engine.resolve_config(run).model, "gemini-3.5-flash-lite")
+            self.assertEqual(engine.resolve_config(run).model, "gemini-3.5-flash-lite")
+            with self.assertRaises(AnalysisError):
+                engine.resolve_config(run.model_copy(update={"model": "gemini-4-hydrogen"}))
+            with self.assertRaises(AnalysisError):
+                engine.resolve_config(run.model_copy(update={"verification_model": "gemini-4-hydrogen"}))
+            self.assertEqual(list_models.call_count, 1)
+            settings.api_key = "second-key"
+            self.assertEqual(engine.resolve_config(run).model, "gemini-4-hydrogen")
+            self.assertEqual(list_models.call_count, 2)
 
 
 @unittest.skipUnless(os.getenv("RUN_MONGO_TESTS") == "1", "set RUN_MONGO_TESTS=1 with local MongoDB")

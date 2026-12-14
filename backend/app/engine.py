@@ -1,6 +1,8 @@
 """Transport adapter. All Gemini prompts, models, and validation live in fruit_engine."""
+from hashlib import sha256
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
+from time import monotonic
 import sys
 
 ENGINE = Path(__file__).resolve().parents[1] / "fruit_engine"
@@ -10,7 +12,7 @@ if str(ENGINE) not in sys.path:
 from analysis_pipeline import Target, Task, analyze
 from config import MODELS, AnalysisOptions, Settings
 from evaluation_service import LABELS, evaluate, evaluate_harvest_time
-from gemini_service import generation_models
+from gemini_service import AnalysisError, generation_models
 from harvest_time import HarvestContext
 from image_service import validate_upload
 from research_service import FEW_SHOT, GROUNDED, STANDARD
@@ -18,14 +20,45 @@ from reference_service import reference_catalog
 
 
 class FruitEngine:
+    def __init__(self):
+        self._model_lock = Lock()
+        self._model_access = None
+
     def settings(self):
         return Settings.load()
 
+    def _listed_models(self, settings):
+        fingerprint = sha256(settings.api_key.encode()).digest()
+        with self._model_lock:
+            cached = self._model_access
+            if cached and cached[0] == fingerprint and cached[1] > monotonic():
+                return cached[2]
+            listed = generation_models(settings)
+            self._model_access = (fingerprint, monotonic() + 120, listed)
+            return listed
+
     def models(self, check=False):
         settings = self.settings()
-        listed = generation_models(settings) if check else None
-        return {"default": settings.model, "models": [{"id": key, "name": entry[0],
-                "available": key in listed if listed is not None else None} for key, entry in MODELS.items()]}
+        listed = self._listed_models(settings) if check else None
+        available = [model for model in MODELS if listed is not None and model in listed]
+        preferred = (settings.model, settings.fallback_model, *available)
+        default = settings.model if listed is None else next((model for model in preferred if model in available), None)
+        return {"default": default, "configured_default": settings.model, "models": [
+            {"id": key, "name": entry[0], "available": key in listed if listed is not None else None}
+            for key, entry in MODELS.items()
+        ]}
+
+    def resolve_config(self, config):
+        catalog = self.models(check=True)
+        available = {item["id"] for item in catalog["models"] if item["available"]}
+        model = config.model or catalog["default"]
+        if not available:
+            raise AnalysisError("This Gemini project lists no supported fruit-analysis models.", "model")
+        if model not in available:
+            raise AnalysisError("The selected Gemini model is unavailable for this key. Choose a model listed for this project.", "model")
+        if config.verify and config.verification_model and config.verification_model not in available:
+            raise AnalysisError("The verification model is unavailable for this key. Choose another model or use the primary model.", "model")
+        return config.model_copy(update={"model": model})
 
     def validate(self, content, name):
         return validate_upload(content, name, self.settings())

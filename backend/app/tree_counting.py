@@ -62,7 +62,7 @@ class GeminiTreeProvider:
 
     @property
     def configuration_error(self):
-        return self.missing_key_message if not self._api_key else None
+        return self.missing_key_message if self._api_key in {"", "your_api_key_here"} else None
 
     @contextmanager
     def batch(self):

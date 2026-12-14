@@ -16,7 +16,7 @@ from backend.tree_count.telemetry import TreeTelemetry
 
 from .auth import role, user_required
 from .database import now
-from .engine import LABELS, StoredEvaluation, evaluate, evaluate_harvest_time
+from .engine import AnalysisError, LABELS, StoredEvaluation, evaluate, evaluate_harvest_time
 from .surveys import editable, get_survey, revise, stored_image
 from .tree_counting import GeminiTreeProvider
 
@@ -148,12 +148,15 @@ def run_job(app, job, specs, data, actor_id):
     db = app.state.db
     db.jobs.update_one({"_id": job["_id"]}, {"$set": {"status": "running"}})
     failed = 0
+    blocked = None
     try:
         for group in specs:
             image_ids = [item["_id"] for item in group]
             result = {"_id": uuid4().hex, "survey_id": job["survey_id"], "job_id": job["_id"],
                       "kind": job["kind"], "image_ids": image_ids, "created_at": now()}
             try:
+                if blocked:
+                    raise AnalysisError(blocked[1], blocked[0])
                 content = []
                 for item in group:
                     with app.state.bucket.open_download_stream(ObjectId(item["grid_id"])) as file:
@@ -163,6 +166,11 @@ def run_job(app, job, specs, data, actor_id):
                 result["record"] = app.state.engine.analyze(images, data, date.fromisoformat(captured) if captured else None)
                 result["source"] = "gemini"
                 error = result["record"].get("error")
+                error_kind = result["record"].get("error_kind")
+                if error and error_kind in {"auth", "quota", "local_limit", "model"}:
+                    blocked = (error_kind, error)
+            except AnalysisError as exc:
+                error = f"Skipped after a Gemini project or model failure. {exc}" if blocked else str(exc)
             except Exception:
                 error = "This image could not be processed. Check the inputs and retry."
             result.update(analysis_status="failed" if error else "completed", error=error)
@@ -209,9 +217,10 @@ def submit(request, data, user, kind):
             (0 <= data.roi[0] < data.roi[2] <= 100 and 0 <= data.roi[1] < data.roi[3] <= 100)):
         raise HTTPException(422, "Enter an increasing crop rectangle between 0 and 100.")
     if kind == "fruit":
-        model_ids = {item["id"] for item in app.state.engine.models()["models"]}
-        if data.model and data.model not in model_ids or data.verification_model and data.verification_model not in model_ids:
-            raise HTTPException(422, "Choose a configured Gemini model.")
+        try:
+            data = app.state.engine.resolve_config(data)
+        except AnalysisError as error:
+            raise HTTPException(422 if error.kind == "model" else 503, str(error)) from None
     specs = [images] if data.mode == "multiview" and kind == "fruit" else [[item] for item in images]
     job = {"_id": uuid4().hex, "survey_id": data.survey_id, "kind": kind, "status": "queued",
            "active": True, "total": len(specs), "done": 0, "failed": 0, "created_at": now()}
@@ -231,6 +240,8 @@ def submit(request, data, user, kind):
 def models(request: Request, check: bool = False, user=Depends(user_required)):
     try:
         return request.app.state.engine.models(check)
+    except AnalysisError as error:
+        raise HTTPException(503, str(error)) from None
     except Exception:
         raise HTTPException(502, "Gemini model access could not be checked.") from None
 
