@@ -132,7 +132,7 @@ def main():
 
             page.get_by_role("link", name="Upload images", exact=True).last.click()
             page.get_by_role("button", name="Show Gemini settings").click()
-            expect(page.get_by_label("Model", exact=True)).to_have_value("gemini-3.5-flash-lite")
+            expect(page.get_by_role("combobox", name="Model", exact=True)).to_have_value("gemini-3.5-flash-lite")
             expect(page.get_by_role("option", name="Automatic", exact=False)).to_have_count(0)
             close = BytesIO()
             Image.new("RGB", (140, 140), "orange").save(close, "JPEG")
