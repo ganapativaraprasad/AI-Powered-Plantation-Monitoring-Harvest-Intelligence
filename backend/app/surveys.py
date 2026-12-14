@@ -1,5 +1,7 @@
 from copy import deepcopy
 from datetime import date
+from itertools import islice
+from re import escape
 from uuid import uuid4
 
 from bson import ObjectId
@@ -87,9 +89,63 @@ def areas(request: Request, user=Depends(user_required)):
     return items
 
 
+@router.get("/overview")
+def overview(request: Request, survey_date: date, user=Depends(user_required)):
+    db = request.app.state.db
+    assignment = scope(user)
+    surveys = db.surveys
+    latest = list(surveys.aggregate([
+        {"$match": assignment},
+        {"$sort": {"survey_date": -1, "updated_at": -1, "_id": -1}},
+        {"$group": {"_id": "$area_id", "survey_id": {"$first": "$_id"}, "state": {"$first": "$state"}}},
+    ]))
+    result_filter = {"analysis_status": "completed"}
+    evidence = {}
+    ids = [row["survey_id"] for row in latest]
+    for result in db.results.find({**result_filter, "survey_id": {"$in": ids}}, {
+        "survey_id": 1, "kind": 1, "source": 1, "record.total_tree_count": 1, "record.is_mock": 1,
+        "record.harvest_disposition": 1, "record.fruit_intelligence.fruit_condition": 1,
+        "record.individual_bunches.harvest_disposition": 1,
+        "record.individual_bunches.fruit_intelligence.fruit_condition": 1,
+    }).sort("created_at", -1):
+        summary = evidence.setdefault(result["survey_id"], {})
+        record = result.get("record") or {}
+        if result["kind"] == "tree" and "tree_count" not in summary and record.get("total_tree_count") is not None:
+            summary.update(tree_count=record["total_tree_count"], tree_is_mock=bool(record.get("is_mock")))
+        if result["kind"] == "fruit" and result.get("source") != "seeded" and record:
+            bunches = record.get("individual_bunches") or [record]
+            summary.setdefault("fruit_checks", []).extend({
+                "condition": (bunch.get("fruit_intelligence") or {}).get("fruit_condition"),
+                "disposition": bunch.get("harvest_disposition"),
+            } for bunch in bunches)
+    for row in latest:
+        row.update(evidence.get(row["survey_id"], {}))
+
+    compact = {"area_name": 1, "review.proposed_date": 1, "review.candidate_ids": 1}
+    pending = {**assignment, "state": "submitted"}
+    queue = list(surveys.find(pending, compact).sort("updated_at", -1).limit(5))
+    ready_count = 0
+    capture = review = None
+    if user["role"] == "supervisor":
+        drafts = surveys.find({**assignment, "state": {"$in": list(EDITABLE)}, "running_job": None},
+                              compact).sort("updated_at", -1)
+        while batch := list(islice(drafts, 100)):
+            analyzed = set(db.results.distinct("survey_id", {
+                **result_filter, "kind": "fruit", "survey_id": {"$in": [row["_id"] for row in batch]},
+            }))
+            ready_count += len(analyzed)
+            if review is None:
+                review = next((row for row in batch if row["_id"] in analyzed), None)
+            if capture is None:
+                capture = next((row for row in batch if row["_id"] not in analyzed), None)
+    return {"areas": latest, "capture": capture, "review": review, "pending": queue,
+            "surveys_today": surveys.count_documents({**assignment, "survey_date": survey_date.isoformat()}),
+            "ready_for_review": ready_count, "harvest_requests": surveys.count_documents(pending)}
+
+
 @router.get("/surveys")
 def surveys(request: Request, state: str | None = None, area: str | None = None, supervisor: str | None = None,
-            offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100), user=Depends(user_required)):
+            q: str | None = Query(None, max_length=100), offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100), user=Depends(user_required)):
     query = scope(user)
     if area:
         query["area_id"] = area
@@ -97,6 +153,9 @@ def surveys(request: Request, state: str | None = None, area: str | None = None,
         query["state"] = state
     if supervisor and user["role"] == "manager":
         query["supervisor_id"] = supervisor
+    if q and q.strip():
+        match = {"$regex": escape(q.strip()), "$options": "i"}
+        query["$or"] = [{field: match} for field in ("area_name", "section", "supervisor_name", "state")]
     store = request.app.state.db.surveys
     return {"items": list(store.find(query).sort("updated_at", -1).skip(offset).limit(limit)),
             "total": store.count_documents(query)}
