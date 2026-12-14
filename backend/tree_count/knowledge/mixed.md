@@ -1,0 +1,7 @@
+## Banana, other trees, and mixed stands
+
+Banana (Musa spp.) has a pseudostem formed by overlapping sheaths and large blade leaves. Follow a broad paddle-shaped blade along its midrib and petiole to a shared origin. Wind-torn strips can superficially resemble palm leaflets. Check whether the strips share one continuous blade and midrib. In the same mat, count separately only clearly resolved growing points. Individual leaves and tears are not plants. [UF/IFAS Extension, HS10, p. 2, Plant Description](https://edis.ifas.ufl.edu/publication/MG040/pdf#page=2) (Borse et al., pp. 11–14, Figs. 7, 8, 10)
+
+For other trees, look for a distinguishable canopy or branch architecture independent of neighboring crowns. Use other when the tree is outside the named groups, and uncertain when the group lacks enough visual evidence. Positive mango identification requires visible species evidence beyond a rounded canopy. Shrubs, weeds, grass, understory texture, shadows, and isolated foliage can be hard negatives. Use texture to guide inspection, then check for a separately supported crown.
+
+In mixed imagery, inspect each crown at its local scale and compare alternatives within the same crop. Coconut can be much harder to recover than oil palm, even in the same dataset. A visually common class can bias labeling of small or ambiguous candidates. Preserve uncertain cases and keep computing species-wise totals from individual detections. (Borse et al., pp. 8–10, Tables 2–3)

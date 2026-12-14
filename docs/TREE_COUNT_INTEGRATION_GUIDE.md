@@ -1,11 +1,25 @@
-# Teammate tree-count integration
+# Tree-count integration
 
-Implement the `TreeProvider` protocol in `backend/app/tree_counting.py` and register it in `provider_for()`. The existing `mock` provider returns a deterministic demonstration count; `disabled` turns counting off. Configure the selected provider through `TREE_COUNT_PROVIDER`.
+The survey worker calls a `TreeProvider` from `backend/app/tree_counting.py`. The `gemini` provider calls `TreeCounter.predict()` in `backend/tree_count/`, which loads its own prompts and knowledge files. Gemini 3.5 Flash-Lite runs V5 crown detection, species classification, and selective species verification. The engine removes duplicates within each image and generates the numbered JPEG locally.
+
+Set `TREE_COUNT_PROVIDER=mock` in `backend/.env` for deterministic demo counts, or `disabled` to turn tree counting off. For live inference, set `TREE_COUNT_PROVIDER=gemini` and `TREE_COUNT_GEMINI_API_KEY` in the same ignored file, then restart the API. The server uses a separate key for fruit analysis. Click **Run tree count** only for images approved for submission to Gemini.
 
 1. Upload JPEG, PNG or WebP to `POST /api/v1/surveys/{survey_id}/images` as multipart `image` with `view=top` and optional `captured_on`.
 2. Call `POST /api/v1/tree-count/analyze` with the survey ID and stored image IDs. The worker resolves the authorized GridFS image.
-3. Implement `analyze(survey_id, image_metadata, content)`. Return matching `survey_id` and `image_id`, a nonnegative `total_tree_count`, optional `tree_counts_by_type`, `annotated_image_url`, `model_version`, and `is_mock`. Set `is_mock=false` for actual inference. For annotations use an authorized endpoint or approved HTTPS resource.
-4. Poll `GET /api/v1/jobs/{job_id}`. Read `GET /api/v1/tree-count/results?survey_id=…`, `GET /api/v1/tree-count/results/{id}` and `GET /api/v1/tree-count/status`. The frontend displays mock provenance and annotations when available.
-5. Raise an exception for an unanalyzable image or provider failure. The worker records that attempt as failed and preserves other successes. Use explicit timeouts for remote providers.
+3. Poll `GET /api/v1/jobs/{job_id}`. Read `GET /api/v1/tree-count/results?survey_id=…`, `GET /api/v1/tree-count/results/{id}`, and `GET /api/v1/tree-count/status`.
+4. A completed Gemini record keeps the existing result fields and adds the prompt version, partial and doubtful detection counts, removed duplicate count, and numbered `trees`. Each tree has a species, visibility flags, a normalized box `[ymin,xmin,ymax,xmax]`, a pixel box `[left,top,right,bottom]`, and a normalized crown centre `[y,x]` where supported. Species counts sum to `total_tree_count`. Partial trees can contribute to that total, while doubtful detections are counted separately.
+5. Open the original through the existing survey image endpoint. Follow `annotated_image_url` for the GridFS JPEG at `GET /api/v1/tree-count/results/{id}/annotation`. Both endpoints require a bearer token and survey access.
 
-Use the MongoDB integration suite and add provider contract fixtures for known counts and failed images. Provider integration does not require changes to the fruit engine, role checks, or harvest workflow.
+V5 can make up to three requests per image before retries. Requests have a 90-second timeout and up to three attempts for transient failures. One Gemini client serves each batch and closes when the batch ends. Each image has its own prediction state.
+
+Use **Retry failed image** to retry a failed image. The worker can resume its pending V5 stage from validated data held in memory for 15 minutes from the initial attempt. It requires the same authorized supervisor, survey, GridFS image and byte digest, and provider configuration. The cache is capped at 32 entries. A cache miss, expiry, or backend restart starts a fresh scan. A finished result clears its checkpoint. Earlier failed attempts remain in the survey history. A provider-wide failure, such as exhausted quota, skips remaining images in that job.
+
+Tree jobs report the current measured stage and processing status through the job endpoint. Each result's `performance` includes per-attempt request durations and available HTTP codes and token counts, along with preprocessing, annotation, GridFS, and MongoDB result-insert timings. A skipped or resumed stage has no newly measured prediction time. Job totals include time in the queue. The performance metadata omits the key, prompts, and image data.
+
+Run the offline engine and MongoDB workflow suites from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe -B -m unittest discover -s backend/tree_count/tests -v
+$env:RUN_MONGO_TESTS='1'
+.\.venv\Scripts\python.exe -B -m unittest discover -s backend/tests -v
+```

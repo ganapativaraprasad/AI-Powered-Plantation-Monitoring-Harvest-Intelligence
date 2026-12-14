@@ -1,9 +1,10 @@
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { isAxiosError } from 'axios'
 import { Link, Navigate, NavLink, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, CalendarDays, Camera, Check, CircleAlert, ClipboardCheck, CloudUpload, MapPin, ShoppingBasket, Sprout, TriangleAlert, X } from 'lucide-react'
-import { api, errorMessage, type User } from './api'
+import { api, errorMessage, readTimeout, type User } from './api'
 import { Badge, Empty, Header, MetricCards, Panel, Pending, Thumb, isEditable, label, prettyDate, useData } from './shared'
-import type { Area, FruitRecord, ImageRecord, Result, SurveyDetail } from './types'
+import type { Area, FruitRecord, ImageRecord, Job, Result, SurveyDetail } from './types'
 import { SectionMap } from './Dashboard'
 
 type Config = {model: string; mode: string; customization: string; verify: boolean; verification_model?: string; crop_mode: string; roi?: number[]; isolate_roi?: boolean; harvest_context?: Record<string,unknown>}
@@ -35,6 +36,47 @@ export function FruitCards({record}: {record: FruitRecord}) {
     <details><summary>Observations, evidence and recommendations</summary><ul>{[...(a.detailed_observations||[]),...(a.recommendations||[]),...(record.flags||[])].map((line,i)=><li key={i}>{line}</li>)}</ul></details>
   </>
 }
+const treeSpecies: Record<string, string> = {
+  oil_palm:'Oil palm', coconut:'Coconut', other_palm:'Other palm', banana:'Banana',
+  mango:'Mango', other:'Other tree', uncertain:'Uncertain species',
+}
+
+function AnnotatedPreview({path}: {path: string}) {
+  const [url,setUrl]=useState('')
+  const [failed,setFailed]=useState(false)
+  useEffect(()=>{
+    const controller=new AbortController()
+    let object=''
+    api.get(path,{responseType:'blob',signal:controller.signal,timeout:readTimeout}).then(({data})=>{
+      if(!controller.signal.aborted){object=URL.createObjectURL(data);setUrl(object)}
+    }).catch(()=>{if(!controller.signal.aborted)setFailed(true)})
+    return ()=>{controller.abort();if(object)URL.revokeObjectURL(object)}
+  },[path])
+  if(!url)return <p role="status">{failed?'Annotated image could not be loaded. Close and reopen to retry.':'Loading annotation…'}</p>
+  return <a href={url} target="_blank" rel="noreferrer">
+    <img className="thumb" src={url} alt="Annotated tree count with numbered boxes"/>Open full-size annotation
+  </a>
+}
+
+function TreeFinding({record}: {record: Result['record']}) {
+  const [showAnnotation,setShowAnnotation]=useState(false)
+  const annotation=record?.annotated_image_url
+  const counts=Object.entries(record?.tree_counts_by_type||{})
+  return <div className="tree-result">
+    <strong>{record?.total_tree_count??'—'}</strong>
+    <span>{record?.is_mock?'Palm trees · simulated result':'Total trees and banana plants'}</span>
+    {counts.length>0&&<dl className="facts">{counts.map(([species,count])=>
+      <div key={species}><dt>{treeSpecies[species]||label(species)}</dt><dd>{count}</dd></div>)}</dl>}
+    {record?.partial_tree_count!=null&&<span>Partially visible in total · {record.partial_tree_count}</span>}
+    {record?.uncertain_detection_count!=null&&<span>Doubtful detections excluded from total · {record.uncertain_detection_count}</span>}
+    {annotation?.startsWith('/api/v1/')?
+      <details onToggle={event=>setShowAnnotation(event.currentTarget.open)}>
+        <summary>Annotated view</summary>
+        {showAnnotation&&<AnnotatedPreview path={annotation.slice('/api/v1'.length)}/>}
+      </details>:annotation&&<p><a href={annotation}>Open annotated view</a></p>}
+  </div>
+}
+
 function Findings({results, images, id}: {results: Result[]; images: ImageRecord[]; id: string}) {
   if(!results.length) return <Empty>Analysis results will appear here after the survey runs.</Empty>
   const latestCounts = new Map<string,Result>()
@@ -46,7 +88,7 @@ function Findings({results, images, id}: {results: Result[]; images: ImageRecord
   const renderResult=(r: Result)=><section key={r._id} className="finding">
     <div className="row-between"><h2>{r.kind==='tree'?'Top View Result':'Close View Result'}</h2><Badge value={r.source==='mock'?'mock':r.source==='seeded'?'Demo record':r.analysis_status}/></div>
     {r.kind==='fruit'&&r.record?.filename&&<p className="result-filename">{r.record.filename}</p>}
-    {r.error?<p className="alert">{r.error}</p>:r.kind==='tree'?<div className="tree-result"><strong>{r.record?.total_tree_count??'—'}</strong><span>Palm trees{r.record?.is_mock?' · simulated result':''}</span><p>{r.record?.annotated_image_url?<a href={r.record.annotated_image_url}>Open annotated view</a>:'Annotated view becomes available through the counting provider.'}</p></div>
+    {r.error?<p className="alert">{r.error}</p>:r.kind==='tree'?<TreeFinding record={r.record}/>
     :r.record?.individual_bunches?.length?r.record.individual_bunches.map((child,index)=><section key={index}><h3>Bunch {index+1}</h3><FruitCards record={child}/></section>):r.record?<FruitCards record={r.record}/>:null}
     <div className="image-rail">{images.filter(i=>r.image_ids.includes(i._id)).map(i=><Thumb key={i._id} image={i} survey={id}/>)}</div>
     <details><summary>{r.kind==='fruit'?'Gemini diagnostics and raw JSON':'Provider response'}</summary>
@@ -120,7 +162,8 @@ function UploadStage({detail,reload}: {detail: SurveyDetail;reload:()=>void}) {
     setBusy(true);setNotice('')
     try {
       const path=view==='top'?'/tree-count/analyze':mode==='single'?'/fruit/analyze':mode==='multiview'?'/fruit/analyze-multiview':'/fruit/analyze-batch'
-      await api.post(path,{...config,model:config.model||undefined,survey_id:s._id,image_ids:ids,mode})
+      const selection={survey_id:s._id,image_ids:ids}
+      await api.post(path,view==='top'?{...selection,retry_result_id:retry?attempted.get(retry)?._id:undefined}:{...config,model:config.model||undefined,...selection,mode})
       nav('/surveys/'+s._id+'/progress')
     } catch(err) { setProblem(errorMessage(err));reload() } finally{setBusy(false)}
   }
@@ -240,12 +283,44 @@ function ReviewStage({detail,user,decision,reload}: {detail:SurveyDetail;user:Us
     {detail.results.length>0&&<details className="panel review-evidence"><summary>Survey images and analysis evidence</summary><Findings results={detail.results} images={s.images} id={s._id}/></details>}
   </>
 }
+function useSurveyDetail(path: string, step: string) {
+  const cache = useRef<{key: string; detail: SurveyDetail} | null>(null)
+  const watch = step==='progress'||step==='upload'
+  const key = path+'/'+step
+  const fetchDetail = useCallback(async (url: string, signal: AbortSignal) => {
+    const previous = cache.current?.key===key ? cache.current.detail : undefined
+    const options = {signal,timeout:readTimeout}
+    let detail: SurveyDetail | undefined
+    if (watch && previous?.job?.active) {
+      try {
+        const job = (await api.get<Job>('/jobs/'+previous.job._id,options)).data
+        if (job.active) detail={...previous,job}
+      } catch(err) {
+        if (!isAxiosError(err)||err.response?.status!==404) throw err
+      }
+    }
+    detail ??= (await api.get<SurveyDetail>(url,options)).data
+    if (!signal.aborted) cache.current={key,detail}
+    return detail
+  },[key,watch])
+  const state=useData(path,watch?1800:0,fetchDetail)
+  return {...state,reload:()=>{cache.current=null;state.reload()}}
+}
+
+const treeStageLabels: Record<string,string> = {
+  'image preprocessing':'Image preprocessing',
+  'crown detection':'Crown detection',
+  'species classification':'Species classification',
+  'ambiguous species verification':'Selective verification',
+  'preparing results':'Preparing results',
+}
+
 export function SurveyPage({user}: {user:User}) {
   const {id,step}=useParams()
   const path='/surveys/'+id
   const current=step||'results'
   const supervisor=user.role==='supervisor'
-  const {data,error,reload}=useData<SurveyDetail>(path,current==='progress'||current==='upload'?1800:0)
+  const {data,error,reload}=useSurveyDetail(path,current)
   const destination=supervisor?'/history':'/reviews'
   if(!data||data.survey._id!==id)return <>
     <Header title="Survey"/>
@@ -288,7 +363,9 @@ export function SurveyPage({user}: {user:User}) {
     {current==='upload'&&supervisor?<UploadStage key={s._id} detail={data} reload={reload}/>:
     current==='progress'&&supervisor?<div className="dashboard-grid plan-grid"><Panel title="Image Checks">
       {job?<div className="progress-card"><div className="progress-icon">{job.kind==='tree'?<Sprout size={29}/>:<Camera size={29}/>}</div>
-      <div className="progress-ring" role="progressbar" aria-label="Analysis progress" aria-valuenow={percent} style={{'--progress':percent+'%'} as CSSProperties}><span><strong>{percent}%</strong></span></div>
+      {job.kind==='tree'?
+        job.active&&job.tree_stage&&treeStageLabels[job.tree_stage]&&<p role="status">{treeStageLabels[job.tree_stage]}</p>:
+        <div className="progress-ring" role="progressbar" aria-label="Analysis progress" aria-valuenow={percent} style={{'--progress':percent+'%'} as CSSProperties}><span><strong>{percent}%</strong></span></div>}
       <Badge value={job.status}/><p>{job.done} of {job.total} processed · {job.failed} failed</p>
       {!job.active&&<Link className="button" to={path+'/results'}>Open results</Link>}</div>:<Empty>No analysis has been started. <Link to={path+'/upload'}>Upload images</Link></Empty>}
     </Panel><Panel title="Survey Info"><dl className="facts"><div><dt>Area</dt><dd>{s.area_name}</dd></div><div><dt>Section</dt><dd>{s.section}</dd></div>

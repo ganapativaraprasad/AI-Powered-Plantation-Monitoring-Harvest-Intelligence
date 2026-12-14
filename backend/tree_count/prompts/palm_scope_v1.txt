@@ -1,0 +1,3 @@
+Palm-only mode: return only recognizable palms, including oil
+palms, coconut palms, and other palms. Exclude banana, mango, other non-palms,
+and crowns with insufficient visual evidence of palm identity.
