@@ -4,6 +4,7 @@ from io import BytesIO
 from PIL import Image
 from secrets import token_urlsafe
 from threading import Thread
+from unittest.mock import patch
 import argparse
 import time
 from uuid import uuid4
@@ -15,6 +16,8 @@ from backend.app.database import connect
 from backend.app.main import create_app
 from backend.app.seed import seed
 from backend.app.settings import Settings
+from backend.app.tree_counting import provider_for
+from backend.tree_count.tests.test_v5 import crown, label, response as gemini_response
 from backend.tests.test_workflow import StubEngine
 
 
@@ -90,7 +93,7 @@ def main():
             page.get_by_role("link", name="Analysis progress").click()
             expect(page.get_by_text("No analysis has been started.", exact=False)).to_be_visible()
             page.get_by_role("link", name="AI results", exact=True).last.click()
-            expect(page.get_by_text("Upload a close-view fruit image to start analysis.", exact=False)).to_be_visible()
+            expect(page.get_by_text("Upload a close-view fruit image or a top-view survey image to start analysis.", exact=False)).to_be_visible()
             page.get_by_role("link", name="Upload images", exact=True).last.click()
             buffer = BytesIO()
             Image.new("RGB", (140, 140), "green").save(buffer, "PNG")
@@ -102,28 +105,59 @@ def main():
             page.get_by_role("link", name="Open results").click()
             expect(page.get_by_text("No live tree scans yet.", exact=False)).to_be_visible()
             page.get_by_text("Previous attempts and demo results", exact=False).click()
-            archive = page.get_by_label("Saved result")
+            archive = page.get_by_label("Saved tree result")
             archive.select_option(index=1)
             expect(page.get_by_text("simulated result", exact=False)).to_be_visible()
+
+            app.state.tree = provider_for("gemini", "browser-fixture")
+            page.reload()
+            with patch("backend.tree_count.gemini.genai.Client") as gemini:
+                gemini.return_value.models.generate_content.side_effect = [
+                    gemini_response(crowns=[crown([40, 50, 450, 470], [210, 230])]),
+                    gemini_response(labels=[label(1, "oil_palm")]),
+                ]
+                page.get_by_role("button", name="Run Gemini on demo images").click()
+                expect(page.get_by_role("link", name="Open results")).to_be_visible(timeout=12000)
+                page.get_by_role("link", name="Open results").click()
+                expect(page.get_by_role("heading", name="Top View Result")).to_be_visible()
+                assert gemini.return_value.models.generate_content.call_count == 2
+            expect(page.get_by_text("Trees Counted", exact=True)).to_be_visible()
+            expect(page.get_by_text("Coconut", exact=True)).to_be_visible()
+            expect(page.get_by_role("heading", name="Close View Result")).to_have_count(0)
+            page.get_by_text("Annotated view", exact=True).click()
+            expect(page.get_by_role("img", name="Annotated tree count with numbered boxes")).to_be_visible()
+            page.get_by_text("Annotated view", exact=True).click()
+            page.screenshot(path=args.screenshot_dir / "tree-desktop.png")
+
             page.get_by_role("link", name="Upload images", exact=True).last.click()
-            page.get_by_label("Upload close-view images").set_input_files(
-                {"name": "bunch.png", "mimeType": "image/png", "buffer": buffer.getvalue()})
-            expect(page.get_by_text("bunch.png", exact=True)).to_be_visible()
+            close = BytesIO()
+            Image.new("RGB", (140, 140), "orange").save(close, "JPEG")
+            extra = BytesIO()
+            Image.new("RGB", (140, 140), "red").save(extra, "WEBP")
+            page.get_by_label("Upload close-view images").set_input_files([
+                {"name": "bunch.jpg", "mimeType": "image/jpeg", "buffer": close.getvalue()},
+                {"name": "alternate.webp", "mimeType": "image/webp", "buffer": extra.getvalue()},
+            ])
+            expect(page.get_by_role("img", name="alternate.webp")).to_be_visible()
+            expect(page.get_by_role("img", name="bunch.jpg")).to_be_visible()
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.get_by_role("button", name="Remove alternate.webp").click()
+            expect(page.get_by_role("img", name="alternate.webp")).to_have_count(0)
             page.get_by_role("button", name="Analyze fruit images").click()
             expect(page.get_by_role("link", name="Open results")).to_be_visible(timeout=12000)
             page.get_by_role("link", name="Open results").click()
             expect(page.get_by_role("heading", name="Fruit Details")).to_be_visible()
             expect(page.get_by_role("heading", name="Harvest Details")).to_be_visible()
-            expect(page.get_by_role("heading", name="Top View Result")).to_have_count(0)
-            page.get_by_role("button", name="Tree count", exact=True).click()
-            expect(page.get_by_role("heading", name="Fruit Details")).to_have_count(0)
-            page.get_by_role("button", name="Fruit & harvest", exact=True).click()
-            expect(page.get_by_role("heading", name="Fruit Details")).to_be_visible()
+            expect(page.get_by_role("heading", name="Top View Result")).to_be_visible()
+            expect(page.get_by_role("heading", name="Close View Result")).to_be_visible()
+            assert page.get_by_role("heading", name="Top View Result").bounding_box()["y"] < page.get_by_role(
+                "heading", name="Close View Result").bounding_box()["y"]
+            results_url=page.url
             page.screenshot(path=args.screenshot_dir / "results.png")
             page.get_by_role("link", name="Review & send", exact=True).last.click()
             page.get_by_role("button", name="Send to manager").click()
             expect(page.get_by_role("alert")).to_contain_text("Select a verified bunch")
-            page.get_by_role("checkbox", name="bunch.png", exact=True).check()
+            page.get_by_role("checkbox", name="bunch.jpg", exact=True).check()
             page.get_by_label("Field observations").fill("Verified the visible bunch and section.")
             page.get_by_label("Proposed harvest date").fill("2027-01-15")
             page.once("dialog", lambda dialog: dialog.accept())
@@ -170,7 +204,11 @@ def main():
             expect(mobile.get_by_role("link",name="Survey Areas")).to_be_visible()
             mobile.get_by_role("link",name="Survey Areas").click()
             expect(mobile.get_by_role("heading",name="Survey Area Selection")).to_be_visible()
+            mobile.goto(results_url, wait_until="domcontentloaded")
+            expect(mobile.get_by_role("heading", name="Top View Result")).to_be_visible()
+            expect(mobile.get_by_role("heading", name="Fruit Details")).to_be_visible()
             assert mobile.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            mobile.screenshot(path=args.screenshot_dir / "results-mobile.png")
             assert not errors,errors
             browser.close()
         print("Browser passed: both logins, protected route, dashboards, area creation, upload and progress screens, review, decisions, plans, metrics and mobile navigation.")
