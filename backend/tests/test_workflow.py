@@ -5,9 +5,13 @@ import unittest
 from datetime import date
 from io import BytesIO
 from secrets import token_urlsafe
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from google.genai import errors
 from PIL import Image
 
 from backend.app.database import connect
@@ -15,6 +19,8 @@ from backend.app.engine import FruitEngine
 from backend.app.main import create_app
 from backend.app.seed import seed
 from backend.app.settings import Settings
+from backend.app.tree_counting import provider_for
+from backend.tree_count.tests.test_v5 import crown, label, response as gemini_response
 
 
 class StubEngine(FruitEngine):
@@ -33,6 +39,7 @@ class WorkflowTests(unittest.TestCase):
         self.settings.database = "plantation_test_" + uuid4().hex
         self.settings.secret = token_urlsafe(48)
         self.settings.secure_cookie = False
+        self.settings.tree_provider = "mock"
         self.engine = StubEngine()
         self.app = create_app(self.settings, self.engine)
         self.client = TestClient(self.app)
@@ -112,3 +119,143 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.post(path+"/decision",headers=m,json={"action":"progress","progress":"completed"}).json()["plan"]["progress"],"completed")
         self.assertTrue(self.client.get("/api/v1/notifications",headers=s).json())
         self.assertTrue(self.app.state.db.surveys.find_one({"_id":ident})["history"])
+
+    def test_gemini_tree_job_persists_scoped_jpeg_and_stops_on_quota(self):
+        self.app.state.tree = provider_for("gemini", "tree-only-fixture")
+        supervisor = self.login("supervisor")
+        manager = self.login("manager")
+        survey = self.client.post("/api/v1/surveys", headers=supervisor, json={
+            "area_id": "demo-area-1", "section": "A1", "survey_date": date.today().isoformat(),
+        }).json()
+        path = f"/api/v1/surveys/{survey['_id']}"
+        photos = [self.photo(color) for color in ("green", "orange", "black", "blue")]
+        ids = []
+        for index, photo in enumerate(photos):
+            uploaded = self.client.post(path + "/images", headers=supervisor, data={"view": "top"},
+                                        files={"image": (f"plot-{index}.png", photo, "image/png")})
+            self.assertEqual(uploaded.status_code, 201, uploaded.text)
+            ids.append(uploaded.json()["_id"])
+
+        status = self.client.get("/api/v1/tree-count/status", headers=supervisor).json()
+        self.assertEqual(status, {"provider": "gemini", "is_mock": False})
+        with patch("backend.tree_count.gemini.genai.Client") as gemini:
+            generate = gemini.return_value.models.generate_content
+            generate.side_effect = [
+                SimpleNamespace(candidates=[]),
+                gemini_response(crowns=[crown([0, 0, 500, 500], [200, 200]),
+                                        crown([400, 500, 900, 900], [640, 680])]),
+                gemini_response(labels=[label(1, "oil_palm"), label(2, "coconut")]),
+                errors.ClientError(429, {"message": "private provider detail"}),
+            ]
+            job = self.client.post("/api/v1/tree-count/analyze", headers=supervisor, json={
+                "survey_id": survey["_id"], "image_ids": ids,
+            })
+            self.assertEqual(job.status_code, 202, job.text)
+            done = self.wait_job(job.json()["_id"], supervisor)
+            self.assertEqual((done["status"], done["done"], done["failed"]), ("partial", 4, 3))
+            self.assertEqual(generate.call_count, 4)
+            self.assertEqual(gemini.call_args.kwargs["api_key"], "tree-only-fixture")
+            self.assertEqual(generate.call_args.kwargs["model"], "gemini-3.5-flash-lite")
+
+        rows = self.client.get("/api/v1/tree-count/results", headers=supervisor,
+                               params={"survey_id": survey["_id"]}).json()["items"]
+        results = {row["image_ids"][0]: row for row in rows}
+        self.assertIn("incomplete", results[ids[0]]["error"])
+        self.assertIn("quota", results[ids[2]]["error"])
+        self.assertNotIn("private provider detail", results[ids[2]]["error"])
+        self.assertIn("Skipped", results[ids[3]]["error"])
+        result = results[ids[1]]
+        self.assertEqual(result["source"], "provider")
+        record = result["record"]
+        self.assertFalse(record["is_mock"])
+        self.assertEqual(record["prompt_version"], "v5")
+        self.assertEqual(record["total_tree_count"], 2)
+        self.assertEqual(record["tree_counts_by_type"]["oil_palm"], 1)
+        self.assertEqual(record["tree_counts_by_type"]["coconut"], 1)
+        self.assertEqual(record["trees"][0]["id"], "T1")
+        self.assertEqual(record["trees"][0]["crown_center_2d"], [200, 200])
+        self.assertNotIn("annotation_jpeg", record)
+        self.assertEqual(self.client.get(path + "/images/" + ids[1], headers=supervisor).content, photos[1])
+
+        annotation_url = record["annotated_image_url"]
+        self.assertEqual(self.client.get(annotation_url).status_code, 401)
+        annotation = self.client.get(annotation_url, headers=manager)
+        self.assertEqual(annotation.status_code, 200, annotation.text)
+        self.assertEqual(annotation.headers["content-type"], "image/jpeg")
+        self.assertEqual(annotation.headers["cache-control"], "private, no-store")
+        with Image.open(BytesIO(annotation.content)) as jpeg:
+            self.assertEqual((jpeg.format, jpeg.size), ("JPEG", (128, 128)))
+        self.app.state.db.surveys.update_one({"_id": survey["_id"]}, {"$set": {"manager_id": "different-manager"}})
+        self.assertEqual(self.client.get(annotation_url, headers=manager).status_code, 404)
+
+    def test_tree_batch_reuses_client_and_retries_only_pending_stage(self):
+        self.app.state.tree = provider_for("gemini", "tree-only-fixture")
+        headers = self.login("supervisor")
+        survey_id = "demo-survey-1"
+        path = f"/api/v1/surveys/{survey_id}/images"
+        ids = []
+        for color in ("green", "yellow"):
+            upload = self.client.post(path, headers=headers, data={"view": "top"},
+                                      files={"image": (color + ".png", self.photo(color), "image/png")})
+            self.assertEqual(upload.status_code, 201, upload.text)
+            ids.append(upload.json()["_id"])
+        route = "/api/v1/tree-count/analyze"
+        selection = {"survey_id": survey_id, "image_ids": ids}
+        with patch("backend.tree_count.gemini.genai.Client") as gemini:
+            generate = gemini.return_value.models.generate_content
+            generate.side_effect = [
+                gemini_response(crowns=[crown([0, 0, 500, 500], [200, 200])]),
+                gemini_response(labels=[label(1, "other_palm", True)]),
+                SimpleNamespace(candidates=[]),
+                gemini_response(crowns=[]),
+            ]
+            first = self.client.post(route, headers=headers, json=selection)
+            self.assertEqual(first.status_code, 202, first.text)
+            self.assertEqual(self.wait_job(first.json()["_id"], headers)["status"], "partial")
+            gemini.assert_called_once()
+            gemini.return_value.close.assert_called_once()
+            self.assertEqual(generate.call_count, 4)
+            failed = self.app.state.db.results.find_one({"image_ids": ids[0], "analysis_status": "failed"})
+            self.assertIsNotNone(failed)
+            retry = {"survey_id": survey_id, "image_ids": ids[:1], "retry_result_id": failed["_id"]}
+            self.assertEqual(failed["performance"]["api_request_count"], 3)
+            self.assertNotIn("annotation_generation", failed["performance"]["durations_seconds"])
+
+            entered, release = Event(), Event()
+
+            def verify_only(**request):
+                properties = request["config"].response_json_schema["properties"]
+                self.assertEqual(list(properties), ["decisions"])
+                entered.set()
+                if not release.wait(5):
+                    raise RuntimeError("Test did not release verification")
+                return gemini_response(decisions=[{"id": 1, "species": "coconut"}])
+
+            generate.reset_mock()
+            generate.side_effect = verify_only
+            second = self.client.post(route, headers=headers, json=retry)
+            self.assertEqual(second.status_code, 202, second.text)
+            second_id = second.json()["_id"]
+            try:
+                self.assertTrue(entered.wait(5))
+                status = self.client.get("/api/v1/jobs/" + second_id, headers=headers).json()
+                self.assertEqual(status["tree_stage"], "ambiguous species verification")
+                self.assertEqual(self.client.post(route, headers=headers, json=retry).status_code, 409)
+            finally:
+                release.set()
+            done = self.wait_job(second_id, headers)
+            self.assertEqual(done["status"], "completed")
+            self.assertGreater(done["performance"]["total_seconds"], 0)
+            generate.assert_called_once()
+            self.assertEqual(self.client.post(route, headers=headers, json=retry).status_code, 409)
+            generate.assert_called_once()
+            row = self.app.state.db.results.find_one({"job_id": second_id})
+            self.assertEqual(row["record"]["tree_counts_by_type"]["coconut"], 1)
+            performance = row["performance"]
+            self.assertEqual(performance["api_request_count"], 1)
+            self.assertEqual(performance["resumed_stages"], ["crown_detection", "species_classification"])
+            self.assertIn("selective_verification", performance["durations_seconds"])
+            self.assertIn("annotation_generation", performance["durations_seconds"])
+            self.assertIn("gridfs_annotation_write", performance["durations_seconds"])
+            self.assertIn("mongodb_result_insert", performance["durations_seconds"])
+            self.assertEqual(self.app.state.db.results.count_documents({"job_id": second_id}), 1)

@@ -32,7 +32,7 @@ def create_app(settings=None, engine=None):
 
     app = FastAPI(title="Plantation Intelligence", version="1.0.0", lifespan=lifespan)
     app.state.settings = settings
-    app.state.tree = provider_for(settings.tree_provider)
+    app.state.tree = provider_for(settings.tree_provider, settings.tree_gemini_api_key)
     app.state.engine = engine or FruitEngine()
     app.add_middleware(CORSMiddleware, allow_origins=list(settings.origins), allow_credentials=True,
                        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], allow_headers=["*"])

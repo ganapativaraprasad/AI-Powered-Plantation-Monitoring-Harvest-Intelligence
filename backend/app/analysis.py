@@ -1,12 +1,18 @@
 """Durable job records and a bounded, in-process analysis worker."""
 from datetime import date
+from time import perf_counter
 from typing import Literal
 from uuid import uuid4
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import Response
+from gridfs.errors import NoFile
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
+
+from backend.tree_count.gemini import GeminiFailure
+from backend.tree_count.telemetry import TreeTelemetry
 
 from .auth import role, user_required
 from .database import now
@@ -33,7 +39,111 @@ class Run(BaseModel):
     harvest_context: dict | None = None
 
 
-def run_job(app, job, specs, data):
+class TreeRun(Run):
+    retry_result_id: str | None = None
+
+
+def unlock_survey(db, job):
+    db.surveys.update_one({"_id": job["survey_id"], "running_job": job["_id"]},
+                          {"$unset": {"running_job": ""}, "$inc": {"revision": 1}, "$set": {"updated_at": now()}})
+
+
+def run_tree_job(app, job, specs, actor_id):
+    db = app.state.db
+    job_id, survey_id = job["_id"], job["survey_id"]
+    started = now()
+    if not db.jobs.update_one({"_id": job_id, "active": True, "status": "queued"},
+                              {"$set": {"status": "running", "started_at": started}}).modified_count:
+        return
+
+    def stage(label):
+        db.jobs.update_one({"_id": job_id}, {"$set": {"tree_stage": label}})
+
+    failed = 0
+    batch_error = None
+    status = "interrupted"
+    worker_started = perf_counter()
+    try:
+        actor = db.users.find_one({"_id": actor_id, "active": True, "role": "supervisor"})
+        if actor is None:
+            raise PermissionError("Tree job actor no longer has access.")
+        survey = get_survey(db, survey_id, actor)
+        if survey.get("running_job") != job_id:
+            raise PermissionError("Tree job no longer owns the survey.")
+        with app.state.tree.batch() as batch:
+            for (original,) in specs:
+                image = stored_image(survey, original["_id"])
+                if image["view"] != "top" or image["grid_id"] != original["grid_id"]:
+                    raise ValueError("Tree job image changed after submission.")
+                telemetry = TreeTelemetry(stage)
+                result = {"_id": f"{job_id}-{image['_id']}", "survey_id": survey_id, "job_id": job_id,
+                          "kind": "tree", "image_ids": [image["_id"]], "created_at": now()}
+                has_annotation = False
+                error = None
+                try:
+                    if batch_error:
+                        raise GeminiFailure(f"Skipped after a provider failure. {batch_error}")
+                    with telemetry.time("gridfs_read"):
+                        with app.state.bucket.open_download_stream(ObjectId(image["grid_id"])) as file:
+                            content = file.read()
+                    tree = batch.analyze(survey_id, image, content, actor_id=actor_id, telemetry=telemetry)
+                    if tree.survey_id != survey_id or tree.image_id != image["_id"]:
+                        raise ValueError("Tree provider returned a mismatched survey or image ID.")
+                    if tree.annotation_jpeg is not None:
+                        with telemetry.time("gridfs_annotation_write"):
+                            app.state.bucket.upload_from_stream_with_id(
+                                result["_id"], image["name"] + ".annotated.jpg", tree.annotation_jpeg,
+                                metadata={"survey_id": survey_id, "image_id": tree.image_id},
+                            )
+                        has_annotation = True
+                        tree.annotated_image_url = f"/api/v1/tree-count/results/{result['_id']}/annotation"
+                    result["record"] = tree.model_dump()
+                    result["source"] = "mock" if tree.is_mock else "provider"
+                except GeminiFailure as failure:
+                    error = str(failure)
+                    if failure.stop_batch:
+                        batch_error = error
+                except Exception:
+                    error = "This image could not be processed. Check the inputs and retry."
+                if error and has_annotation:
+                    app.state.bucket.delete(result["_id"])
+                    has_annotation = False
+                result.update(analysis_status="failed" if error else "completed", error=error)
+                result["performance"] = telemetry.snapshot()
+                try:
+                    with telemetry.time("mongodb_result_insert"):
+                        db.results.insert_one(result)
+                except Exception:
+                    if has_annotation and not db.results.find_one({"_id": result["_id"]}):
+                        app.state.bucket.delete(result["_id"])
+                    raise
+                if not error:
+                    batch.committed()
+                db.results.update_one({"_id": result["_id"]}, {"$set": {"performance": telemetry.snapshot()}})
+                failed += int(bool(error))
+                db.jobs.update_one({"_id": job_id}, {"$inc": {"done": 1, "failed": int(bool(error))},
+                                                    "$set": {"tree_stage": result["analysis_status"]}})
+        status = "partial" if 0 < failed < len(specs) else "failed" if failed else "completed"
+    finally:
+        try:
+            # Release the survey before publishing completion for results and retry.
+            unlock_survey(db, job)
+        finally:
+            finished = now()
+            db.jobs.update_one({"_id": job_id}, {"$set": {
+                "status": status, "active": False, "finished_at": finished,
+                "tree_stage": status,
+                "performance": {
+                    "total_seconds": round((finished - job["created_at"]).total_seconds(), 6),
+                    "queue_seconds": round((started - job["created_at"]).total_seconds(), 6),
+                    "worker_seconds": round(perf_counter() - worker_started, 6),
+                },
+            }})
+
+
+def run_job(app, job, specs, data, actor_id):
+    if job["kind"] == "tree":
+        return run_tree_job(app, job, specs, actor_id)
     db = app.state.db
     db.jobs.update_one({"_id": job["_id"]}, {"$set": {"status": "running"}})
     failed = 0
@@ -47,17 +157,10 @@ def run_job(app, job, specs, data):
                 for item in group:
                     with app.state.bucket.open_download_stream(ObjectId(item["grid_id"])) as file:
                         content.append(file.read())
-                if job["kind"] == "tree":
-                    result["record"] = app.state.tree.analyze(job["survey_id"], group[0], content[0]).model_dump()
-                    if result["record"]["survey_id"] != job["survey_id"] or result["record"]["image_id"] != group[0]["_id"]:
-                        result.pop("record")
-                        raise ValueError("Tree provider returned a mismatched survey or image ID.")
-                    result["source"] = "mock" if result["record"]["is_mock"] else "provider"
-                else:
-                    images = [app.state.engine.validate(body, item["name"]) for item, body in zip(group, content)]
-                    captured = group[0].get("captured_on")
-                    result["record"] = app.state.engine.analyze(images, data, date.fromisoformat(captured) if captured else None)
-                    result["source"] = "gemini"
+                images = [app.state.engine.validate(body, item["name"]) for item, body in zip(group, content)]
+                captured = group[0].get("captured_on")
+                result["record"] = app.state.engine.analyze(images, data, date.fromisoformat(captured) if captured else None)
+                result["source"] = "gemini"
                 error = result["record"].get("error")
             except Exception:
                 error = "This image could not be processed. Check the inputs and retry."
@@ -70,8 +173,7 @@ def run_job(app, job, specs, data):
         status = "interrupted"
     finally:
         db.jobs.update_one({"_id": job["_id"]}, {"$set": {"status": status, "active": False, "finished_at": now()}})
-        db.surveys.update_one({"_id": job["survey_id"], "running_job": job["_id"]},
-                              {"$unset": {"running_job": ""}, "$inc": {"revision": 1}, "$set": {"updated_at": now()}})
+        unlock_survey(db, job)
 
 
 def submit(request, data, user, kind):
@@ -85,6 +187,13 @@ def submit(request, data, user, kind):
         raise HTTPException(422, "Choose images from the matching category.")
     if kind == "tree" and not app.state.tree:
         raise HTTPException(503, "Tree counting is disabled.")
+    if kind == "tree" and data.retry_result_id:
+        if len(images) != 1:
+            raise HTTPException(422, "A tree-count retry requires exactly one image.")
+        latest = db.results.find_one({"survey_id": data.survey_id, "kind": "tree", "image_ids": images[0]["_id"]},
+                                     sort=[("created_at", -1)])
+        if latest is None or latest["_id"] != data.retry_result_id or latest["analysis_status"] != "failed":
+            raise HTTPException(409, "This image no longer has that failed tree-count attempt to retry.")
     if data.mode == "single" and len(images) != 1 or data.mode == "multiview" and len(images) < 2:
         raise HTTPException(422, "Choose the correct number of images for this analysis mode.")
     if data.mode == "multiview" and len({item.get("captured_on") for item in images}) > 1:
@@ -104,7 +213,7 @@ def submit(request, data, user, kind):
     revise(db, survey, lambda row: row.update(running_job=job["_id"]))
     try:
         db.jobs.insert_one(job)
-        app.state.executor.submit(run_job, app, job, specs, data)
+        app.state.executor.submit(run_job, app, job, specs, data, user["_id"])
     except (DuplicateKeyError, RuntimeError):
         db.jobs.update_one({"_id": job["_id"]}, {"$set": {"active": False, "status": "interrupted"}})
         db.surveys.update_one({"_id": survey["_id"], "running_job": job["_id"]},
@@ -137,7 +246,7 @@ def multiview(data: Run, request: Request, user=Depends(user_required)):
 
 
 @router.post("/tree-count/analyze", status_code=202)
-def tree(data: Run, request: Request, user=Depends(user_required)):
+def tree(data: TreeRun, request: Request, user=Depends(user_required)):
     return submit(request, data.model_copy(update={"mode": "batch"}), user, "tree")
 
 
@@ -174,6 +283,20 @@ def fruit_result(ident: str, request: Request, user=Depends(user_required)):
 @router.get("/tree-count/results/{ident}")
 def tree_result(ident: str, request: Request, user=Depends(user_required)):
     return result_for(request, ident, "tree", user)
+
+
+@router.get("/tree-count/results/{ident}/annotation", response_class=Response, responses={
+    200: {"content": {"image/jpeg": {"schema": {"type": "string", "format": "binary"}}}},
+})
+def tree_annotation(ident: str, request: Request, user=Depends(user_required)):
+    result_for(request, ident, "tree", user)
+    try:
+        with request.app.state.bucket.open_download_stream(ident) as file:
+            return Response(file.read(), media_type="image/jpeg", headers={
+                "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+            })
+    except NoFile:
+        raise HTTPException(404, "Annotation not found.") from None
 
 
 def list_results(request, survey, user, kind, offset, limit):

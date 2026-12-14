@@ -20,3 +20,4 @@ class Settings:
         self.refresh_days = 14
         self.max_upload = 20 * 1024 * 1024
         self.tree_provider = values.get("TREE_COUNT_PROVIDER", "mock")
+        self.tree_gemini_api_key = (values.get("TREE_COUNT_GEMINI_API_KEY") or "").strip()

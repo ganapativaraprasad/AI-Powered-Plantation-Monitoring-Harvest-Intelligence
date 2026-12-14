@@ -16,8 +16,9 @@ export type FruitRecord = { filename?: string; serving_model?: string; prompt_ve
     pest_damage?: string; physical_damage?: string; severity?: string; ripening_condition?: string; detailed_observations?: string[];
     recommendations?: string[]; recommended_harvest_action?: string} }
 export type Result = { _id: string; kind: 'fruit'|'tree'; source: string; image_ids: string[]; analysis_status: string; error?: string;
-  record?: FruitRecord & { is_mock?: boolean; total_tree_count?: number; annotated_image_url?: string } }
+  record?: FruitRecord & { is_mock?: boolean; total_tree_count?: number; annotated_image_url?: string;
+    tree_counts_by_type?: Record<string,number>; partial_tree_count?: number; uncertain_detection_count?: number } }
 export type Candidate = {id: string; label: string; maturity: string; readiness: string; source: string}
-export type Job = { _id: string; kind: string; status: string; total: number; done: number; failed: number; active: boolean }
+export type Job = { _id: string; kind: string; status: string; total: number; done: number; failed: number; active: boolean; tree_stage?: string }
 export type SurveyDetail = {survey: Survey; results: Result[]; candidates: Candidate[]; job?: Job }
 export type Notice = { _id: string; survey_id: string; message: string; read: boolean; created_at: string }
