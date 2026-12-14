@@ -83,3 +83,5 @@ p{line-height:1.55}.muted,small{color:var(--sub)}small{display:block;font-size:.
 .survey-context{margin:0 0 12px}.survey-context>span{border-inline-start:1px solid var(--line);padding-inline-start:10px}
 .review-evidence[open]>summary{margin-bottom:12px}
 @media(max-width:475px){.queue-filters>label,.report-search,.report-search label{width:100%}.report-search button{width:100%}.selection-form .button{width:100%}.area-status .badge{min-width:0;padding-inline:5px}}
+
+@media(max-width:680px){.top-left,.home-brand,.top-left .brand{min-width:0}.top-left .brand strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.top-left .icon-button,.top-left .brand-icon,.top-actions{flex-shrink:0}}

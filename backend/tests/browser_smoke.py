@@ -153,6 +153,8 @@ def main():
             manager.screenshot(path=args.screenshot_dir / "manager.png")
             mobile = browser.new_page(viewport={"width":390,"height":844}, is_mobile=True, device_scale_factor=1, has_touch=True)
             sign_in(mobile,"supervisor")
+            expect(mobile.get_by_role("heading",name="Today’s Work")).to_be_visible()
+            expect(mobile.get_by_role("button",name="Account")).to_be_in_viewport()
             mobile.screenshot(path=args.screenshot_dir / "mobile.png")
             mobile.get_by_role("button",name="Open navigation").click()
             expect(mobile.get_by_role("link",name="Survey Areas")).to_be_visible()
