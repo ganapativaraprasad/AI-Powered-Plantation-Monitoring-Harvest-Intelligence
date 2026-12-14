@@ -10,6 +10,7 @@ export type Timing = { status?: string; broad_horizon?: string; estimated_days_m
 export type FruitRecord = { filename?: string; serving_model?: string; prompt_version?: string; analysis_mode?: string; customization_method?: string; options?: {model?: string};
   validated_maturity?: string; validated_harvest_status?: string; harvest_disposition?: string; validated_detachment?: string; validated_kernel_health?: string;
   validated_cavity_summary?: string; requires_review?: boolean; flags?: string[]; error?: string;
+  requests?: {seconds?: number; input_tokens?: number | null; output_tokens?: number | null; total_tokens?: number | null}[];
   individual_bunches?: FruitRecord[]; source_region?: {source_pixels?: number[]}; fruit_intelligence?: {fruit_condition?: string; attention_required?: boolean; harvest_time?: Timing};
   assessment?: {fruit_identification?: string; development_stage?: string; visible_fruit_health?: string; disease_symptoms?: string; suspected_disease?: string;
     pest_damage?: string; physical_damage?: string; severity?: string; ripening_condition?: string; detailed_observations?: string[];

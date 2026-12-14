@@ -1,5 +1,7 @@
 import axios from 'axios'
 
+export const readTimeout = 15_000
+
 export const api = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1', withCredentials: true,
 })
@@ -8,7 +10,7 @@ export type User = { _id: string; name: string; email: string; role: 'supervisor
 type Session = { user: User; access_token: string }
 let renewing: Promise<User> | null = null
 export function refreshSession() {
-  renewing ??= api.post<Session>('/auth/refresh').then(({ data }) => {
+  renewing ??= api.post<Session>('/auth/refresh', undefined, {timeout: readTimeout}).then(({ data }) => {
     token = data.access_token
     return data.user
   }).finally(() => { renewing = null })
@@ -30,7 +32,7 @@ api.interceptors.response.use(response => response, async error => {
   return api.request(config)
 })
 export async function login(email: string, password: string) {
-  const { data } = await api.post<Session>('/auth/login', { email, password })
+  const { data } = await api.post<Session>('/auth/login', { email, password }, {timeout: readTimeout})
   token = data.access_token
   return data.user
 }
@@ -40,6 +42,7 @@ export async function logout() {
 }
 export function errorMessage(error: unknown) {
   if (axios.isAxiosError(error)) {
+    if (error.code==='ECONNABORTED') return 'The backend did not respond. Check that it is running, then try again.'
     const detail: unknown = error.response?.data?.detail
     return typeof detail === 'string' ? detail : Array.isArray(detail)
       ? detail.map(item => item.msg).join(' ') : 'The application server could not be reached.'
