@@ -10,13 +10,13 @@ from research_service import STANDARD
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_PATH = PROJECT_ROOT / ".env"
-DEFAULT_MODEL = "gemini-4-hydrogen"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 BASE_LEVELS = ("low", "medium", "high")
 MODELS = {
-    DEFAULT_MODEL: ("Gemini 4 Hydrogen", (*BASE_LEVELS, "xhigh"), 5, 20),
+    "gemini-4-hydrogen": ("Gemini 4 Hydrogen", (*BASE_LEVELS, "xhigh"), 5, 20),
     "gemini-3.8-flash": ("Gemini 3.8 Flash", BASE_LEVELS, 5, 20),
     "gemini-3.6-flash": ("Gemini 3.6 Flash", ("minimal", *BASE_LEVELS), 5, 20),
-    "gemini-3.5-flash-lite": ("Gemini 3.5 Flash Lite", ("minimal", *BASE_LEVELS), 15, 500),
+    DEFAULT_MODEL: ("Gemini 3.5 Flash Lite", ("minimal", *BASE_LEVELS), 15, 500),
     "gemini-3.1-flash-lite": ("Gemini 3.1 Flash Lite", ("minimal", *BASE_LEVELS), 15, 500),
 }
 BENCHMARK_MODELS = tuple(MODELS)[:3]

@@ -51,6 +51,14 @@ class TreeCredentialTests(unittest.TestCase):
 
 
 class FruitModelAccessTests(unittest.TestCase):
+    def test_default_fruit_model_matches_gemini_35_tree_model(self):
+        from backend.app.engine import Settings as FruitSettings
+        from backend.tree_count.gemini import DEFAULT_MODEL as TREE_MODEL
+
+        with patch.dict(os.environ, {}, clear=True), patch("config.dotenv_values", return_value={}):
+            self.assertEqual(FruitSettings.load().model, "gemini-3.5-flash-lite")
+            self.assertEqual(FruitEngine().models()["default"], TREE_MODEL)
+
     def test_automatic_fallback_is_key_specific_and_explicit_models_are_checked(self):
         from backend.app.analysis import Run
         from backend.app.engine import AnalysisError
