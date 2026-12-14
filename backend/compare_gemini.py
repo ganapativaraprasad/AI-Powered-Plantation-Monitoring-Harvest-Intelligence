@@ -37,12 +37,12 @@ def checksum(content):
 def code_signature(*folders):
     """Fingerprint tracked source, prompts, and knowledge across Git line endings."""
     digest = sha256()
-    names = check_output(["git", "ls-files", "-z", "--", *folders], cwd=ROOT).decode().split("\\0")
+    names = check_output(["git", "ls-files", "-z", "--", *folders], cwd=ROOT).decode().split("\0")
     for name in sorted(filter(None, names)):
         path = ROOT / name
         if "tests" in path.parts or path.suffix not in {".py", ".txt", ".md", ".json"}:
             continue
-        digest.update(name.encode() + b"\\0" + path.read_bytes().replace(b"\\r\\n", b"\\n") + b"\\0")
+        digest.update(name.encode() + b"\0" + path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
     return digest.hexdigest()
 
 
@@ -135,7 +135,7 @@ def run(args):
             result["runs"].append({"tree": tree, "fruit": fruit})
             print(f"Run {attempt+1}: tree {tree['status']}, fruit {fruit['status']}", flush=True)
         json.dump(result, output, indent=2)
-        output.write("\\n")
+        output.write("\n")
     print(f"Saved comparison report to {args.out}")
 
 
