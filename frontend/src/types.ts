@@ -7,12 +7,12 @@ export type Survey = { _id: string; area_id: string; area_name: string; section:
   plan?: { approved_date: string; progress: string }; history: { action: string; notes: string; user: string; at: string }[] }
 export type Timing = { status?: string; broad_horizon?: string; estimated_days_min?: number | null; estimated_days_max?: number; harvest_window_start?: string;
   harvest_window_end?: string; suggested_harvest_date?: string; recommended_reinspection_date?: string; harvest_estimation_limitations?: string[]; conditional_on_attachment?: boolean }
-export type FruitRecord = { filename?: string; serving_model?: string; prompt_version?: string; analysis_mode?: string; customization_method?: string; options?: {model?: string};
+export type FruitRecord = { seconds?: number; filename?: string; serving_model?: string; prompt_version?: string; analysis_mode?: string; customization_method?: string; options?: {model?: string};
   validated_maturity?: string; validated_harvest_status?: string; harvest_disposition?: string; validated_detachment?: string; validated_kernel_health?: string;
   validated_cavity_summary?: string; requires_review?: boolean; flags?: string[]; error?: string;
-  requests?: {seconds?: number; input_tokens?: number | null; output_tokens?: number | null; total_tokens?: number | null}[];
+  requests?: {stage?: string; error?: string; seconds?: number; input_tokens?: number | null; output_tokens?: number | null; total_tokens?: number | null}[];
   individual_bunches?: FruitRecord[]; source_region?: {source_pixels?: number[]}; fruit_intelligence?: {fruit_condition?: string; attention_required?: boolean; harvest_time?: Timing};
-  assessment?: {fruit_identification?: string; development_stage?: string; visible_fruit_health?: string; disease_symptoms?: string; suspected_disease?: string;
+  assessment?: {maturity_assessment_limitations?: string[]; harvest_readiness_limitations?: string[]; internal_seed_visibility?: string; fruit_identification?: string; development_stage?: string; visible_fruit_health?: string; disease_symptoms?: string; suspected_disease?: string;
     pest_damage?: string; physical_damage?: string; severity?: string; ripening_condition?: string; detailed_observations?: string[];
     recommendations?: string[]; recommended_harvest_action?: string} }
 export type Result = { _id: string; kind: 'fruit'|'tree'; source: string; image_ids: string[]; analysis_status: string; error?: string; created_at?: string;

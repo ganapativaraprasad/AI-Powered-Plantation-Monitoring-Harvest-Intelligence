@@ -8,7 +8,7 @@ import type { Area, FruitRecord, ImageRecord, Job, Result, SurveyDetail } from '
 import { SectionMap } from './Dashboard'
 
 type ModelCatalog = {default: string | null; configured_default?: string; models: {id:string; name:string; available?: boolean | null}[]}
-type Config = {model: string; mode: string; customization: string; verify: boolean; verification_model?: string; crop_mode: string; roi?: number[]; isolate_roi?: boolean; harvest_context?: Record<string,unknown>}
+type Config = {profile?: string; thinking?: string; model: string; mode: string; customization: string; verify: boolean; verification_model?: string; crop_mode: string; roi?: number[]; isolate_roi?: boolean; harvest_context?: Record<string,unknown>}
 const initialConfig: Config = {model:'',mode:'batch',customization:'Research-Enhanced Gemini',verify:true,crop_mode:'Off'}
 const fileExports = (record: unknown, name: string) => {
   const href=URL.createObjectURL(new Blob([JSON.stringify(record,null,2)],{type:'application/json'}))
@@ -16,29 +16,39 @@ const fileExports = (record: unknown, name: string) => {
 }
 export function FruitCards({record}: {record: FruitRecord}) {
   const a=record.assessment||{}, intel=record.fruit_intelligence||{}, h=intel.harvest_time||{}
-  const horizon=h.status==='not_applicable'?'Not applicable':h.estimated_days_min!=null
+  if(record.error)return <p className="alert">{record.error}</p>
+  const detached=record.validated_harvest_status==='already_harvested'
+  const uncertain=!detached&&record.validated_harvest_status!=='attached_to_tree'
+  const noTiming=detached||h.status==='not_applicable'
+  const horizon=noTiming?'Not applicable':h.estimated_days_min!=null
     ? `${h.estimated_days_min}–${h.estimated_days_max??h.estimated_days_min} days${h.conditional_on_attachment?' (conditional on attachment)':''}`
     : h.broad_horizon? h.broad_horizon+(h.conditional_on_attachment?' (conditional on attachment)':''):'Insufficient evidence to estimate'
   const observedAction=a.recommended_harvest_action==='unknown'?a.recommendations?.[0]:a.recommended_harvest_action
   const harvestAction=record.validated_harvest_status==='already_harvested'
     ?'Inspect fruit condition before handling or storage.'
     :record.validated_harvest_status!=='attached_to_tree'
-      ?'Verify the bunch attachment before choosing a harvest action.'
+      ?'Take a wider side photo showing the stalk joining the palm, or the cut end if harvested.'
       :record.harvest_disposition==='requires_inspection'
         ?'Reinspect the bunch before planning harvest.'
         :observedAction
   const fruit = [['Identification',a.fruit_identification],['Condition',intel.fruit_condition],['Development',a.development_stage],
     ['Maturity',record.validated_maturity],['Visible health',a.visible_fruit_health],['Severity',a.severity],
-    ['Disease symptoms',a.disease_symptoms],['Suspected disease',a.suspected_disease],['Pest damage',a.pest_damage],
-    ['Physical damage',a.physical_damage],['Fruitlet detachment',record.validated_detachment],['Ripening',a.ripening_condition],['Seed health',record.validated_kernel_health]]
-  const harvest = [['Harvest status',record.validated_harvest_status],['Readiness',record.harvest_disposition],['Time to harvest',horizon],
-    ['Suggested date',prettyDate(h.suggested_harvest_date)],['Suggested window',h.harvest_window_start?`${prettyDate(h.harvest_window_start)} – ${prettyDate(h.harvest_window_end)}`:(h.status==='not_applicable'?'Not applicable':'—')],
-    ['Reinspection',prettyDate(h.recommended_reinspection_date)],['Recommended action',harvestAction]]
+    ['Disease symptoms',a.disease_symptoms],...(a.suspected_disease&&a.suspected_disease!=='unknown'?[['Possible disease (unconfirmed)',a.suspected_disease]]:[]),['Pest damage',a.pest_damage],
+    ['Physical damage',a.physical_damage],['Fruitlet detachment',record.validated_detachment],['Ripening',a.ripening_condition],['Kernel health',record.validated_kernel_health&&record.validated_kernel_health!=='unknown'?record.validated_kernel_health:a.internal_seed_visibility==='exposed'?'Exposed, but inconclusive':'Cannot assess without a clear view of the kernel']]
+  const harvest = [['Harvest status',uncertain?'Attachment unconfirmed':record.validated_harvest_status],
+    ['Readiness',noTiming?'Not applicable':record.harvest_disposition],['Time to harvest',horizon],
+    ...(!noTiming&&h.suggested_harvest_date?[['Suggested date',prettyDate(h.suggested_harvest_date)]]:[]),
+    ...(!noTiming&&h.harvest_window_start&&h.harvest_window_end?[['Suggested window',prettyDate(h.harvest_window_start)+' to '+prettyDate(h.harvest_window_end)]]:[]),
+    ...(!noTiming&&h.recommended_reinspection_date?[['Check again (not a harvest date)',prettyDate(h.recommended_reinspection_date)]]:[]),
+    ['Next step',harvestAction||'Confirm local grading criteria during field inspection.']]
+  const reason=uncertain?'The image does not confirm whether the bunch is still on the palm.':a.harvest_readiness_limitations?.[0]||h.harvest_estimation_limitations?.[0]
   const facts=(fields: (string|undefined)[][])=><dl className="facts">{fields.map(([key,val])=><div key={key}><dt>{key}</dt><dd>{label(val)}</dd></div>)}</dl>
   return <>
     <div className="dashboard-grid results-grid">
-      <Panel title="Fruit Details">{facts(fruit)}</Panel><Panel title="Harvest Details">{facts(harvest)}
-      {h.harvest_estimation_limitations?.length?<p className="muted">{h.harvest_estimation_limitations[0]}</p>:null}</Panel>
+      <Panel title="Fruit Details">{facts(fruit)}
+        {a.detailed_observations?.[0]&&<p><strong>Visible evidence</strong> {a.detailed_observations[0]}</p>}
+        {a.maturity_assessment_limitations?.[0]&&<p className="muted">{a.maturity_assessment_limitations[0]}</p>}</Panel><Panel title="Harvest Details">{facts(harvest)}
+      {!noTiming&&reason&&<p className="muted">{reason}</p>}</Panel>
     </div>
     {(intel.attention_required||record.requires_review)&&<p className="callout"><CircleAlert size={18}/> Expert review is required for this result.</p>}
     {record.validated_cavity_summary&&<p className="muted">{record.validated_cavity_summary}</p>}
@@ -109,9 +119,9 @@ function ResultCard({r,images,id}: {r:Result; images:ImageRecord[]; id:string}) 
     :r.record?.individual_bunches?.length?r.record.individual_bunches.map((child,index)=><details key={index} className="bunch-details" open={index===0}><summary>Bunch {index+1} · {label(child.validated_maturity)}</summary><FruitCards record={child}/></details>):r.record?<FruitCards record={r.record}/>:null}
     <div className="image-rail">{images.filter(i=>r.image_ids.includes(i._id)).map(i=><Thumb key={i._id} image={i} survey={id}/>)}</div>
     <details><summary>{r.kind==='fruit'?'Gemini diagnostics and raw JSON':'Provider response'}</summary>
-      {r.kind==='fruit'&&r.record&&<p>Requested {r.record.options?.model||'—'} · Serving {r.record.serving_model||'Unavailable'} · Prompt {r.record.prompt_version||'—'} · {r.record.customization_method||r.source} · {r.record.analysis_mode||'—'}</p>}
+      {r.kind==='fruit'&&r.record&&<p>{r.record.seconds!=null&&<strong>Analysis time including bunches {r.record.seconds.toFixed(1)} s. </strong>}Requested {r.record.options?.model||'—'} · Serving {r.record.serving_model||'Unavailable'} · Prompt {r.record.prompt_version||'—'} · {r.record.customization_method||r.source} · {r.record.analysis_mode||'—'}</p>}
       {r.kind==='fruit'&&Boolean(r.record?.requests?.length)&&<div className="table-wrap"><table><thead><tr><th>Request</th><th>Response time</th><th>Input tokens</th><th>Output tokens</th><th>Total tokens</th></tr></thead><tbody>
-        {r.record?.requests?.map((request,index)=><tr key={index}><td>{index+1}</td><td>{request.seconds==null?'—':request.seconds.toFixed(2)+' s'}</td><td>{request.input_tokens??'—'}</td><td>{request.output_tokens??'—'}</td><td>{request.total_tokens??'—'}</td></tr>)}
+        {[r.record,...(r.record?.individual_bunches||[])].flatMap((entry,n)=>(entry?.requests||[]).map(q=>({...q,scope:n?'Bunch '+n:'Original'}))).map((request,index)=><tr key={index}><td>{request.scope} / {request.stage||index+1}{request.error?' (failed)':''}</td><td>{request.seconds==null?'—':request.seconds.toFixed(2)+' s'}</td><td>{request.input_tokens??'—'}</td><td>{request.output_tokens??'—'}</td><td>{request.total_tokens??'—'}</td></tr>)}
       </tbody></table></div>}
       <p className="muted">Result ID · {r._id}</p><button className="button secondary" onClick={()=>fileExports(r,r._id+'.json')}>Download JSON</button>
       <pre>{JSON.stringify(r.record||{},null,2)}</pre></details>
@@ -354,13 +364,15 @@ function UploadStage({detail,reload}: {detail: SurveyDetail;reload:()=>void}) {
           setAvailability(data.default?allowed.size+' models listed for this project. Default: '+data.default+'.':'This project lists no supported fruit-analysis models.')
         } catch(err) { setAvailability(errorMessage(err)) }
       }}>Check Gemini access</button>{availability&&<p className="muted" role="status">{availability}</p>}
+      <label>Fruit analysis depth<select value={config.profile||'Standard'} onChange={e=>setConfig(c=>({...c,profile:e.target.value,thinking:e.target.value==='Standard'?'low':'high'}))}>
+        <option value="Standard">Balanced - faster, targeted checks</option><option value="Deep Analysis">Deep - more reasoning, slower</option></select></label>
       <label>Analysis mode<select value={config.mode} onChange={e=>{setConfirmed(false);setConfig(c=>({...c,mode:e.target.value}))}}>
         <option value="batch">Independent images</option><option value="single">Single image</option><option value="multiview">Same bunch, multiple views</option></select></label>
       <label>Customization<select value={config.customization} onChange={e=>setConfig(c=>({...c,customization:e.target.value}))}>{['Standard Gemini','Research-Enhanced Gemini','Few-Shot Gemini'].map(m=><option key={m}>{m}</option>)}</select></label>
       <label>Crop inspection<select value={config.crop_mode} onChange={e=>setConfig(c=>({...c,crop_mode:e.target.value,roi:[20,20,80,80],isolate_roi:false}))}>{['Off','Selected region','Overlapping regions'].map(m=><option key={m}>{m}</option>)}</select></label>
       {config.crop_mode==='Selected region'&&['Left %','Top %','Right %','Bottom %'].map((title,i)=><label key={title}>{title}<input type="number" min={0} max={100} value={config.roi?.[i]??0} onChange={e=>setConfig(c=>({...c,roi:(c.roi||[20,20,80,80]).map((val,n)=>n===i?Number(e.target.value):val)}))}/></label>)}
       {config.crop_mode==="Selected region"&&<label className="check"><input type="checkbox" checked={!!config.isolate_roi} onChange={e=>setConfig(c=>({...c,isolate_roi:e.target.checked}))}/> Analyze only this bunch region</label>}
-      <label className="check"><input type="checkbox" checked={config.verify} onChange={e=>setConfig(c=>({...c,verify:e.target.checked}))}/> Independent verification</label>
+      <label className="check"><input type="checkbox" checked={config.verify} onChange={e=>setConfig(c=>({...c,verify:e.target.checked}))}/> Independent verification {config.profile==='Deep Analysis'||config.verification_model?'(every assessment)':'(selected risks)'}</label>
       {config.verify&&<label>Verification model<select value={config.verification_model||''} onChange={e=>setConfig(c=>({...c,verification_model:e.target.value||undefined}))}><option value="">Use primary model</option>{choices.map(m=><option value={m.id} key={m.id} disabled={m.available===false}>{m.name}</option>)}</select></label>}
       {config.mode==='multiview'&&<label className="check"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> Selected close views show the same bunch</label>}
     </div><details><summary>Verified field timing inputs</summary><div className="form two timing-form">

@@ -2,10 +2,10 @@
 
 from pathlib import Path
 
-PROMPT_VERSION = "6.0.0"
+PROMPT_VERSION = "6.1.0"
 _ROOT = Path(__file__).with_name("runtime_prompts")
 _CORE = {
-    "subject_identification": "1.0.0", "visual_evidence": "1.0.0", "fruit_health": "2.0.0",
+    "subject_identification": "1.1.0", "visual_evidence": "1.1.0", "fruit_health": "2.0.0",
     "maturity_classification": "1.0.0", "pest_damage": "1.0.0", "disease_symptoms": "1.0.0",
     "harvest_readiness": "2.0.0", "harvest_timing": "1.0.0", "internal_seed_health": "1.0.0",
 }

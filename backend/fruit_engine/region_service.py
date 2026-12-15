@@ -47,4 +47,4 @@ def isolate_bunch(image, box, settings):
     original = oriented_rgb(image.original)
     cropped = original.crop(box)
     region_key = sha256(f"{image.image_id}/{box}".encode()).hexdigest()[:10]
-    return validate_upload(jpeg(cropped), f"{image.filename} · Bunch {region_key}.jpg", settings)
+    return validate_upload(jpeg(cropped), f"bunch-{region_key}.jpg", settings)
