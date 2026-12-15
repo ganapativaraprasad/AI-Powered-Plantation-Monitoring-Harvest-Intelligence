@@ -29,9 +29,9 @@ class Run(BaseModel):
     mode: Literal["single", "batch", "multiview"] = "batch"
     model: str | None = None
     verification_model: str | None = None
-    profile: Literal["Standard", "Accuracy-focused", "Deep Analysis"] = "Standard"
+    profile: Literal["Standard", "Accuracy-focused", "Deep Analysis"] = "Accuracy-focused"
     customization: Literal["Standard Gemini", "Research-Enhanced Gemini", "Few-Shot Gemini"] = "Research-Enhanced Gemini"
-    thinking: Literal["default", "minimal", "low", "medium", "high", "xhigh"] = "low"
+    thinking: Literal["default", "minimal", "low", "medium", "high", "xhigh"] = "high"
     media: Literal["default", "low", "medium", "high"] = "high"
     crop_mode: Literal["Off", "Selected region", "Overlapping regions"] = "Off"
     roi: tuple[int, int, int, int] | None = None

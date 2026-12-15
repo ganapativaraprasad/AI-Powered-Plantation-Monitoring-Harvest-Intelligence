@@ -23,31 +23,44 @@ export function FruitCards({record}: {record: FruitRecord}) {
   const horizon=noTiming?'Not applicable':h.estimated_days_min!=null
     ? `${h.estimated_days_min}–${h.estimated_days_max??h.estimated_days_min} days${h.conditional_on_attachment?' (conditional on attachment)':''}`
     : h.broad_horizon? h.broad_horizon+(h.conditional_on_attachment?' (conditional on attachment)':''):'Insufficient evidence to estimate'
+  const stage=record.validated_maturity?.split(' ')[0]
+  const conflict=a.maturity_stage&&record.verification?.maturity_stage&&
+    !['unknown','not_applicable'].includes(a.maturity_stage)&&
+    !['unknown','not_applicable',a.maturity_stage].includes(record.verification.maturity_stage)
+  const check=conflict?'The two assessments disagree on maturity. Inspect the same bunch in even light before grading.'
+    :intel.fruit_condition==='Needs Attention'?'Inspect the affected fruitlets for tissue loss or decay before grading.'
+    :stage==='ripe'||stage==='overripe'?'Look for fresh, naturally detached fruitlets from this bunch and compare with local harvest criteria before cutting.'
+    :stage==='unripe'||stage==='underripe'?'Compare the same fruitlets in even light at the next field round for changes in colour and natural shedding.'
+    :'Check fruitlet colour, fullness and loose fruitlets in even light before grading.'
   const observedAction=a.recommended_harvest_action==='unknown'?a.recommendations?.[0]:a.recommended_harvest_action
   const harvestAction=record.validated_harvest_status==='already_harvested'
     ?'Inspect fruit condition before handling or storage.'
     :record.validated_harvest_status!=='attached_to_tree'
-      ?'Take a wider side photo showing the stalk joining the palm, or the cut end if harvested.'
+      ?'Confirm the stalk junction or cut end first. If still attached, '+check.charAt(0).toLowerCase()+check.slice(1)
       :record.harvest_disposition==='requires_inspection'
-        ?'Reinspect the bunch before planning harvest.'
+        ?check
         :observedAction
-  const fruit = [['Identification',a.fruit_identification],['Condition',intel.fruit_condition],['Development',a.development_stage],
-    ['Maturity',record.validated_maturity],['Visible health',a.visible_fruit_health],['Severity',a.severity],
+  const fruit = [['Identification',a.fruit_identification],...(intel.fruit_condition&&intel.fruit_condition!=='Unknown'?[['Condition',intel.fruit_condition]]:[]),
+    ['Development',a.development_stage==='unknown'&&a.subject_type==='fruit_bunch'&&a.fruit_visibility==='adequate'?'Fruit bunch visible':a.development_stage],
+    ...(a.fruit_colour&&a.fruit_colour!=='unknown'?[['Fruit colour',a.fruit_colour]]:[]),
+    ...(a.fruit_surface_condition&&a.fruit_surface_condition!=='unknown'?[['Surface',a.fruit_surface_condition]]:[]),
+    ['Maturity',conflict?'Assessments disagree - field check needed':record.validated_maturity],['Visible health',a.visible_fruit_health],['Severity',a.severity],
     ['Disease symptoms',a.disease_symptoms],...(a.suspected_disease&&a.suspected_disease!=='unknown'?[['Possible disease (unconfirmed)',a.suspected_disease]]:[]),['Pest damage',a.pest_damage],
-    ['Physical damage',a.physical_damage],['Fruitlet detachment',record.validated_detachment],['Ripening',a.ripening_condition],['Kernel health',record.validated_kernel_health&&record.validated_kernel_health!=='unknown'?record.validated_kernel_health:a.internal_seed_visibility==='exposed'?'Exposed, but inconclusive':'Cannot assess without a clear view of the kernel']]
+    ['Physical damage',a.physical_damage],['Fruitlet detachment',record.validated_detachment],['Ripening pattern',a.ripening_condition==='unknown'?'Pattern not established from available views':a.ripening_condition],['Kernel health',record.validated_kernel_health&&record.validated_kernel_health!=='unknown'?record.validated_kernel_health:a.internal_seed_visibility==='exposed'?'Exposed, but inconclusive':'Cannot assess without a clear view of the kernel']]
   const harvest = [['Harvest status',uncertain?'Attachment unconfirmed':record.validated_harvest_status],
     ['Readiness',noTiming?'Not applicable':record.harvest_disposition],['Time to harvest',horizon],
     ...(!noTiming&&h.suggested_harvest_date?[['Suggested date',prettyDate(h.suggested_harvest_date)]]:[]),
     ...(!noTiming&&h.harvest_window_start&&h.harvest_window_end?[['Suggested window',prettyDate(h.harvest_window_start)+' to '+prettyDate(h.harvest_window_end)]]:[]),
     ...(!noTiming&&h.recommended_reinspection_date?[['Check again (not a harvest date)',prettyDate(h.recommended_reinspection_date)]]:[]),
     ['Next step',harvestAction||'Confirm local grading criteria during field inspection.']]
+  const limitation=a.maturity_assessment_limitations?.[0]||(record.flags?.some(f=>f.includes('Maturity needs evidence beyond colour'))?'Colour suggests a stage, but the report lacks supporting evidence from fruit structure, texture or natural shedding.':undefined)
   const reason=uncertain?'The image does not confirm whether the bunch is still on the palm.':a.harvest_readiness_limitations?.[0]||h.harvest_estimation_limitations?.[0]
   const facts=(fields: (string|undefined)[][])=><dl className="facts">{fields.map(([key,val])=><div key={key}><dt>{key}</dt><dd>{label(val)}</dd></div>)}</dl>
   return <>
     <div className="dashboard-grid results-grid">
       <Panel title="Fruit Details">{facts(fruit)}
         {a.detailed_observations?.[0]&&<p><strong>Visible evidence</strong> {a.detailed_observations[0]}</p>}
-        {a.maturity_assessment_limitations?.[0]&&<p className="muted">{a.maturity_assessment_limitations[0]}</p>}</Panel><Panel title="Harvest Details">{facts(harvest)}
+        {limitation&&<p className="muted">{limitation}</p>}</Panel><Panel title="Harvest Details">{facts(harvest)}
       {!noTiming&&reason&&<p className="muted">{reason}</p>}</Panel>
     </div>
     {(intel.attention_required||record.requires_review)&&<p className="callout"><CircleAlert size={18}/> Expert review is required for this result.</p>}
@@ -364,8 +377,8 @@ function UploadStage({detail,reload}: {detail: SurveyDetail;reload:()=>void}) {
           setAvailability(data.default?allowed.size+' models listed for this project. Default: '+data.default+'.':'This project lists no supported fruit-analysis models.')
         } catch(err) { setAvailability(errorMessage(err)) }
       }}>Check Gemini access</button>{availability&&<p className="muted" role="status">{availability}</p>}
-      <label>Fruit analysis depth<select value={config.profile||'Standard'} onChange={e=>setConfig(c=>({...c,profile:e.target.value,thinking:e.target.value==='Standard'?'low':'high'}))}>
-        <option value="Standard">Balanced - faster, targeted checks</option><option value="Deep Analysis">Deep - more reasoning, slower</option></select></label>
+      <label>Fruit analysis depth<select value={config.profile||'Accuracy-focused'} onChange={e=>setConfig(c=>({...c,profile:e.target.value,thinking:e.target.value==='Standard'?'low':'high'}))}>
+        <option value="Accuracy-focused">Accuracy-focused - detailed assessment</option><option value="Standard">Balanced - faster, targeted checks</option><option value="Deep Analysis">Deep - more reasoning, slower</option></select></label>
       <label>Analysis mode<select value={config.mode} onChange={e=>{setConfirmed(false);setConfig(c=>({...c,mode:e.target.value}))}}>
         <option value="batch">Independent images</option><option value="single">Single image</option><option value="multiview">Same bunch, multiple views</option></select></label>
       <label>Customization<select value={config.customization} onChange={e=>setConfig(c=>({...c,customization:e.target.value}))}>{['Standard Gemini','Research-Enhanced Gemini','Few-Shot Gemini'].map(m=><option key={m}>{m}</option>)}</select></label>

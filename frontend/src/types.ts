@@ -12,7 +12,7 @@ export type FruitRecord = { seconds?: number; filename?: string; serving_model?:
   validated_cavity_summary?: string; requires_review?: boolean; flags?: string[]; error?: string;
   requests?: {stage?: string; error?: string; seconds?: number; input_tokens?: number | null; output_tokens?: number | null; total_tokens?: number | null}[];
   individual_bunches?: FruitRecord[]; source_region?: {source_pixels?: number[]}; fruit_intelligence?: {fruit_condition?: string; attention_required?: boolean; harvest_time?: Timing};
-  assessment?: {maturity_assessment_limitations?: string[]; harvest_readiness_limitations?: string[]; internal_seed_visibility?: string; fruit_identification?: string; development_stage?: string; visible_fruit_health?: string; disease_symptoms?: string; suspected_disease?: string;
+  verification?: {maturity_stage?: string}; assessment?: {maturity_stage?: string; fruit_colour?: string; fruit_surface_condition?: string; subject_type?: string; fruit_visibility?: string; maturity_assessment_limitations?: string[]; harvest_readiness_limitations?: string[]; internal_seed_visibility?: string; fruit_identification?: string; development_stage?: string; visible_fruit_health?: string; disease_symptoms?: string; suspected_disease?: string;
     pest_damage?: string; physical_damage?: string; severity?: string; ripening_condition?: string; detailed_observations?: string[];
     recommendations?: string[]; recommended_harvest_action?: string} }
 export type Result = { _id: string; kind: 'fruit'|'tree'; source: string; image_ids: string[]; analysis_status: string; error?: string; created_at?: string;

@@ -22,6 +22,14 @@ class V6Tests(TestCase):
         self.photo = validate_upload(image_bytes(), "fixture.jpg", self.settings)
         self.options = AnalysisOptions("gemini-3.5-flash-lite", "Accuracy-focused", "high", "high")
 
+    def test_contract_and_conflicting_maturity(self):
+        from analysis_pipeline import SCHEMA
+        self.assertTrue({"development_stage", "fruit_visibility", "health_evidence",
+                         "ripening_condition", "recommended_inspection"} <= set(SCHEMA["required"]))
+        result = self.outcome(make_report(self.photo, maturity_stage="ripe"))
+        result.verification = make_report(self.photo, maturity_stage="unripe")
+        self.assertEqual(result.maturity_summary, "unknown")
+
     def test_standard_verification_is_selective(self):
         from analysis_pipeline import needs_verification
         from dataclasses import replace

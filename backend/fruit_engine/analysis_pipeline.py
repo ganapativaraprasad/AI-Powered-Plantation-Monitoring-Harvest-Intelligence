@@ -31,6 +31,13 @@ from validation_service import validate_analysis
 
 MODES = ("Single image", "Views of the same bunch", "Independent batch")
 SCHEMA = FruitAnalysis.model_json_schema()
+# Require explicit observations in new Gemini calls while retaining legacy record defaults.
+for name in ("fruit_visibility", "fruit_surface_condition", "fruit_colour", "health_evidence",
+             "development_stage", "ripening_condition", "maturity_assessment_limitations",
+             "harvest_readiness_limitations", "recommended_inspection", "recommended_harvest_action"):
+    SCHEMA["properties"][name].pop("default", None)
+    if name not in SCHEMA["required"]:
+        SCHEMA["required"].append(name)
 LOGGER = logging.getLogger(__name__)
 
 
@@ -141,6 +148,8 @@ class Result:
         if fungal_maturity_obscured(report, self.flags):
             return 'unknown'
         maturity = report.maturity_stage
+        if self.verification and self.verification.maturity_stage not in {maturity, "unknown"}:
+            return "unknown"
         if maturity not in {"unknown", "not_applicable"} and any("maturity" in flag.lower() for flag in self.flags):
             return f"{maturity} (provisional)"
         return maturity
@@ -348,11 +357,11 @@ def reference_media(references: tuple[Reference, ...], settings: Settings, ids=(
 def needs_verification(report, flags, options, localized):
     if options.profile == "Deep Analysis" or options.verification_model:
         return True
+    if localized:
+        return False
     if options.profile != "Standard" and (flags or report.requires_expert_review
                                            or report.assessment_uncertainty in {"high", "insufficient_evidence"}):
         return True
-    if localized:
-        return False
     # Missing attachment alone cannot be resolved by looking at the same pixels again.
     return bool(report.disease_evidence or report.pest_damage_evidence or report.physical_damage_evidence
                 or report.conflicting_observations or report.inspection_regions
@@ -590,7 +599,7 @@ def analyze(task: Task, settings: Settings, stop: Event) -> Result:
                                         analysis_mode='Individual bunch', reference_catalog=task.reference_catalog,
                                         source_region=region), settings, stop)
 
-                width = 2 if options.profile == 'Standard' else 1
+                width = 1 if options.profile == 'Deep Analysis' else 2
                 with ThreadPoolExecutor(max_workers=width) as pool:
                     for i in range(0, len(boxes), width):
                         if stop.is_set():
