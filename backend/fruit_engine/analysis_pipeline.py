@@ -1,5 +1,6 @@
 """Plan and run single-image, multi-view and independent batch analyses."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 from dataclasses import asdict, dataclass, field, replace
@@ -30,6 +31,13 @@ from validation_service import validate_analysis
 
 MODES = ("Single image", "Views of the same bunch", "Independent batch")
 SCHEMA = FruitAnalysis.model_json_schema()
+# Require explicit observations in new Gemini calls while retaining legacy record defaults.
+for name in ("fruit_visibility", "fruit_surface_condition", "fruit_colour", "health_evidence",
+             "development_stage", "ripening_condition", "maturity_assessment_limitations",
+             "harvest_readiness_limitations", "recommended_inspection", "recommended_harvest_action"):
+    SCHEMA["properties"][name].pop("default", None)
+    if name not in SCHEMA["required"]:
+        SCHEMA["required"].append(name)
 LOGGER = logging.getLogger(__name__)
 
 
@@ -140,6 +148,8 @@ class Result:
         if fungal_maturity_obscured(report, self.flags):
             return 'unknown'
         maturity = report.maturity_stage
+        if self.verification and self.verification.maturity_stage not in {maturity, "unknown"}:
+            return "unknown"
         if maturity not in {"unknown", "not_applicable"} and any("maturity" in flag.lower() for flag in self.flags):
             return f"{maturity} (provisional)"
         return maturity
@@ -344,6 +354,24 @@ def reference_media(references: tuple[Reference, ...], settings: Settings, ids=(
     return parts
 
 
+def needs_verification(report, flags, options, localized):
+    if options.profile == "Deep Analysis" or options.verification_model:
+        return True
+    if localized:
+        return False
+    if options.profile != "Standard" and (flags or report.requires_expert_review
+                                           or report.assessment_uncertainty in {"high", "insufficient_evidence"}):
+        return True
+    # Missing attachment alone cannot be resolved by looking at the same pixels again.
+    return bool(report.disease_evidence or report.pest_damage_evidence or report.physical_damage_evidence
+                or report.conflicting_observations or report.inspection_regions
+                or report.harvest_readiness in {"ready", "potentially_ready"}
+                or report.visible_fruit_health in {"abnormal", "unhealthy"}
+                or report.severity in {"mild", "moderate", "severe"}
+                or any(row.cavity_status != "none_visible" for row in report.evidence_by_image)
+                or any(domain_flags(flags).get(key) for key in ("health", "internal_seed")))
+
+
 def analyze(task: Task, settings: Settings, stop: Event) -> Result:
     target, options = task.target, task.options
     start = perf_counter()
@@ -531,14 +559,12 @@ def analyze(task: Task, settings: Settings, stop: Event) -> Result:
                 return report, custody_flags + flags
 
             result.assessment, result.flags = pass_once("Primary", client, options)
-            if options.verify and (
-                options.profile == "Deep Analysis" or result.flags
-                or result.assessment.requires_expert_review or result.assessment.conflicting_observations
-                or result.assessment.visible_fruit_health in {'abnormal', 'unhealthy'}
-                or result.assessment.severity in {'moderate', 'severe'}
-                or result.assessment.assessment_uncertainty in {"high", "insufficient_evidence"}
-                or any(row.cavity_status != "none_visible" for row in result.assessment.evidence_by_image)
-            ):
+            report = result.assessment
+            # A validated multi-bunch layout is inspected per crop, never graded as one fruit.
+            localized = (options.split_bunches and not task.evaluation_task and not task.source_region
+                         and len(target.images) == 1 and report.subject_type == 'multiple_bunches'
+                         and bool(distinct_bunch_boxes(report.bunch_regions, target.images[0])))
+            if options.verify and needs_verification(report, result.flags, options, localized):
                 try:
                     chosen = options.verification_model if not options.tuned_endpoint else None
                     verify_options = replace(options, model=chosen) if chosen else options
@@ -563,17 +589,27 @@ def analyze(task: Task, settings: Settings, stop: Event) -> Result:
                 boxes = distinct_bunch_boxes(proposed, image)
                 if not boxes:
                     result.flags.append('Distinct bunch regions could not be localized confidently. Select a single bunch region manually.')
-                for box in boxes:
-                    if stop.is_set():
-                        break
+                def inspect(box):
                     cropped = isolate_bunch(image, box, settings)
                     region = {'parent_image_id': image.image_id, 'parent_filename': image.filename, 'source_pixels': box}
                     child_options = replace(options, split_bunches=False, crop_mode='Off', roi=None, isolate_roi=False)
-                    child = analyze(Task(Target((cropped,)), child_options, task.references, analysis_mode='Individual bunch',
-                                         reference_catalog=task.reference_catalog, source_region=region), settings, stop)
-                    result.individual_bunches.append(child)
-                    if child.error_kind in {'auth', 'quota', 'local_limit', 'model'}:
-                        break
+                    # Only the photo date is shared. Field records may refer to a different bunch.
+                    return analyze(Task(Target((cropped,)), child_options, task.references,
+                                        harvest_context=HarvestContext(capture_date=context.capture_date),
+                                        analysis_mode='Individual bunch', reference_catalog=task.reference_catalog,
+                                        source_region=region), settings, stop)
+
+                width = 1 if options.profile == 'Deep Analysis' else 2
+                with ThreadPoolExecutor(max_workers=width) as pool:
+                    for i in range(0, len(boxes), width):
+                        if stop.is_set():
+                            break
+                        batch = list(pool.map(inspect, boxes[i:i + width]))
+                        result.individual_bunches.extend(batch)
+                        if any(child.error_kind in {'auth', 'quota', 'local_limit', 'model'} for child in batch):
+                            if i + width < len(boxes):
+                                result.flags.append('Some bunches were skipped after a Gemini access or quota error.')
+                            break
     except (AnalysisError, Cancelled, ValueError) as exc:
         result.error = str(exc)
         result.error_kind = getattr(exc, "kind", "cancelled" if isinstance(exc, Cancelled) else "input")

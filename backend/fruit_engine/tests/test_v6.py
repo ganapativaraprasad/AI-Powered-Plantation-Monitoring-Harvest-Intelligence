@@ -22,6 +22,37 @@ class V6Tests(TestCase):
         self.photo = validate_upload(image_bytes(), "fixture.jpg", self.settings)
         self.options = AnalysisOptions("gemini-3.5-flash-lite", "Accuracy-focused", "high", "high")
 
+    def test_contract_and_conflicting_maturity(self):
+        from analysis_pipeline import SCHEMA
+        self.assertTrue({"development_stage", "fruit_visibility", "health_evidence",
+                         "ripening_condition", "recommended_inspection"} <= set(SCHEMA["required"]))
+        result = self.outcome(make_report(self.photo, maturity_stage="ripe"))
+        result.verification = make_report(self.photo, maturity_stage="unripe")
+        self.assertEqual(result.maturity_summary, "unknown")
+
+    def test_standard_verification_is_selective(self):
+        from analysis_pipeline import needs_verification
+        from dataclasses import replace
+        options = replace(self.options, profile="Standard", verify=True)
+        report = make_report(self.photo, harvest_readiness="unknown", harvest_status="unknown",
+                             severity="none", visible_fruit_health="apparently healthy", inspection_regions=[],
+                             conflicting_observations=[], disease_evidence=[], pest_damage_evidence=[],
+                             physical_damage_evidence=[])
+        report.evidence_by_image[0].cavity_status = "none_visible"
+        self.assertFalse(needs_verification(report, [], options, False))
+        report.harvest_readiness = "ready"
+        self.assertTrue(needs_verification(report, [], options, False))
+        report.harvest_readiness = "unknown"
+        report.severity = "moderate"
+        self.assertTrue(needs_verification(report, [], options, False))
+        self.assertFalse(needs_verification(report, [], options, True))
+        self.assertTrue(needs_verification(report, [], replace(options, profile="Deep Analysis"), True))
+
+    def test_generated_bunch_filename_is_ascii(self):
+        from region_service import isolate_bunch
+        crop = isolate_bunch(self.photo, (0, 0, 80, 80), self.settings)
+        self.assertRegex(crop.filename, r"^bunch-[a-f0-9]{10}[.]jpg$")
+
     def outcome(self, report, flags=()):
         return Result(self.photo.image_id, self.photo.filename, (self.photo.image_id,),
                       datetime.now(timezone.utc).isoformat(), self.options, assessment=report, flags=list(flags))
