@@ -1,3 +1,4 @@
+import { t } from './language'
 import axios from 'axios'
 
 export const readTimeout = 15_000
@@ -40,7 +41,7 @@ export async function logout() {
   await api.post('/auth/logout')
   token = null
 }
-export function errorMessage(error: unknown) {
+function describeError(error: unknown) {
   if (axios.isAxiosError(error)) {
     if (error.code==='ECONNABORTED') return 'The backend did not respond. Check that it is running, then try again.'
     const detail: unknown = error.response?.data?.detail
@@ -49,3 +50,4 @@ export function errorMessage(error: unknown) {
   }
   return error instanceof Error ? error.message : 'The action could not be completed.'
 }
+export function errorMessage(error: unknown) { return t(describeError(error)) }
