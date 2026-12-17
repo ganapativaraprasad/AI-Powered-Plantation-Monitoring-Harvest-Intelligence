@@ -6,9 +6,9 @@ Base path is `/api/v1`. [Live OpenAPI](http://127.0.0.1:8000/docs) provides the 
 | --- | --- |
 | POST /auth/login, /auth/refresh, /auth/logout | Start, rotate or revoke sessions |
 | GET /auth/me, /areas | Profile and scoped land assignments |
-| GET, POST /surveys | Filter and page surveys, or create within an assigned section |
+| GET, POST /surveys | Filter and page surveys, or create a survey on a registered farm |
 | GET /surveys/{id} | Survey, results, current job and candidate IDs |
-| POST /surveys/{id}/images | Multipart image, view (top or close), optional captured_on ISO date |
+| POST /surveys/{id}/images | Multipart image, view (top or close), optional captured_on ISO date. The survey must belong to an active farmer and farm |
 | GET, DELETE /surveys/{id}/images/{image_id} | Authorized original download and pre-analysis removal |
 | GET /fruit/models | Configured Gemini models with optional account check |
 | POST /fruit/analyze, /fruit/analyze-batch, /fruit/analyze-multiview | Queue explicit stored close-view image IDs |
@@ -40,7 +40,7 @@ All routes use `/api/v1` and the existing role and session rules.
 | GET /farms/{id}/harvests/{id} | Scoped harvest detail |
 | POST /farms/{id}/harvests | Manager records a historical harvest with a source reference |
 | PUT /farms/{id}/harvests/{id} | Manager updates a historical entry. The change is audited |
-| GET, POST /surveys | Staff can filter by `farmer_id` and `farm_id`. Farm survey creation uses validated `farm_id` and optional `section_id` |
+| GET, POST /surveys | Staff can filter by `farmer_id` and `farm_id`. Supervisors must submit both `farmer_id` and a `farm_id` owned by that farmer. Farmers can select their own farm. An optional `section_id` must belong to the selected farm |
 | POST /surveys/{id}/decision | Adds Farmer `submit_evidence` and Supervisor `return_evidence`. A new farm harvest completed by the Manager requires an actual date and quantity |
 | PUT /tree-count/results/{id}/verification | Supervisor records a verified count and field note without changing model output |
 

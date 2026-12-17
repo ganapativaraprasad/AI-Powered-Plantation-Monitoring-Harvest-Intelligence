@@ -1,16 +1,16 @@
 import { ValueHelp } from './farmers/tables'
 import { t } from './language'
 import { isAxiosError } from 'axios'
-import { useState, type FormEvent } from 'react'
+import { useState } from 'react'
 import { ArrowDownRight, BarChart3, CalendarDays, Camera, ChevronRight, ClipboardCheck, Layers, MapPin, ShoppingBasket, Sprout, TriangleAlert, Users } from 'lucide-react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { api, errorMessage, readTimeout, type User } from './api'
-import { Badge, Empty, Header, isEditable, LinkButton, MetricCards, Panel, Pending, label, prettyDate, today, useData } from './shared'
+import { Link, Navigate, useSearchParams } from 'react-router-dom'
+import { api, readTimeout, type User } from './api'
+import { Badge, Empty, Header, LinkButton, MetricCards, Panel, Pending, label, prettyDate, today, useData } from './shared'
 import type { Area, Survey } from './types'
 
 function SurveyRows({rows, dest, action}: {rows: Survey[]; dest?: string; action: string}) {
   return rows.length ? <div className="table-wrap"><table><thead><tr><th>{t("Area / section")}</th><th>{t("Supervisor")}</th><th>{t("Survey date")}</th><th>{t("Status")}</th><th><span className="sr">{t("Open")}</span></th></tr></thead><tbody>
-    {rows.map(s => <tr key={s._id}><td><strong>{s.area_name}</strong><small>{s.section}{s.source==='seeded'?' · Demo':''}</small></td><td>{s.supervisor_name}</td>
+    {rows.map(s => <tr key={s._id}><td><strong>{s.area_name}</strong><small>{[s.farmer_name,s.section].filter(Boolean).join(' · ')}{s.source==='seeded'?' · Demo':''}</small></td><td>{s.supervisor_name}</td>
       <td>{prettyDate(s.survey_date)}</td><td><Badge value={s.state}/></td><td><Link className="table-link" to={'/surveys/'+s._id+(dest?'/'+dest:'')}>{t(action)} <ArrowDownRight size={15}/></Link></td></tr>)}
   </tbody></table></div> : <Empty>{t("No surveys match this view.")}</Empty>
 }
@@ -21,7 +21,7 @@ type AreaSnapshot = {
 type WorkSurvey = Pick<Survey, '_id'|'area_name'|'review'>
 type Overview = {
   areas: AreaSnapshot[]; surveys_today: number | string; ready_for_review: number | string; harvest_requests: number
-  capture?: WorkSurvey; review?: WorkSurvey; pending: WorkSurvey[]; compatibility?: boolean
+  review?: WorkSurvey; pending: WorkSurvey[]; compatibility?: boolean
 }
 
 type SurveyPageData = {items: Survey[]; total: number}
@@ -48,7 +48,6 @@ async function loadOverview(path: string, signal: AbortSignal): Promise<Overview
     surveys_today:recent.total<=recent.items.length?recent.items.filter(survey=>survey.survey_date===today()).length:'—',
     ready_for_review:'—',
     harvest_requests:pending.total,
-    capture:recent.items.find(survey=>isEditable(survey.state)&&!survey.images?.length),
     pending:pending.items,
   }
 }
@@ -66,14 +65,13 @@ export function Dashboard({user, telugu}: {user: User; telugu: boolean}) {
   const {data, error: overviewError, reload: reloadOverview} = useData<Overview>('/overview?survey_date='+today(),0,loadOverview)
   const manager = user.role==='manager'
   const heading = <Header title={telugu?(manager?'మేనేజర్ అవలోకనం':'పర్యవేక్షకుడి అవలోకనం'):(manager?t('Manager Overview'):t('Supervisor Overview'))}
-    action={<Link className="button" to={manager?"/reviews":"/areas/new"}>{t(manager?"Survey Reviews":"Start survey")} <ChevronRight size={18}/></Link>} intro={manager?t('See key updates from all areas and make harvest decisions.'):t('Track surveys, review AI results, and manage harvest requests.')}/>
+    action={<Link className="button" to={manager?"/reviews":"/uploads"}>{t(manager?"Survey Reviews":"Start survey")} <ChevronRight size={18}/></Link>} intro={manager?t('See key updates from all areas and make harvest decisions.'):t('Track surveys, review AI results, and manage harvest requests.')}/>
   if (!areas || !data) return <>{heading}<Panel title={t("Survey overview")}><Pending error={error||overviewError} retry={()=>{reloadAreas();reloadOverview()}}/></Panel></>
   const latest = new Map(data.areas.map(row=>[row._id,row]))
   const fieldChecks = data.areas.flatMap(row=>row.fruit_checks||[])
   const decision = data.review?.review?.candidate_ids?.length ? data.review : undefined
   const work = [
-    {icon:Camera, text:data.capture?t('Capture survey for ')+data.capture.area_name:t('Capture a survey'),
-      to:data.capture?'/surveys/'+data.capture._id+'/upload':'/areas/new'},
+    {icon:Camera, text:t('Capture a survey'), to:'/uploads'},
     {icon:BarChart3,text:data.review?t('Review AI results for ')+data.review.area_name:t('Review AI results'),
       to:data.review?'/surveys/'+data.review._id+'/results':'/results'},
     {icon:ShoppingBasket,text:decision?t('Send harvest request for ')+decision.area_name:t('Review harvest requests'),
@@ -155,30 +153,17 @@ export function SectionMap({area,section}: {area?: Area; section?: string}) {
     {area.sections.map(name=><div key={name} className={name===section?'current':''}><MapPin size={17}/>{name}</div>)}
   </div>
 }
-export function NewSurvey() {
+export function AssignedAreas() {
   const {data,error,reload}=useData<Area[]>('/areas')
   const [selected,setSelected]=useState(new URLSearchParams(window.location.search).get('area')||'')
   const [section,setSection]=useState('')
-  const [msg,setMsg]=useState('')
-  const [busy,setBusy]=useState(false)
-  const navigate=useNavigate()
   const area=data?.find(item=>item._id===selected)
-  async function submit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    const form = new FormData(e.currentTarget)
-    setMsg('');setBusy(true)
-    try { const {data: survey}=await api.post<Survey>('/surveys',{area_id:selected,section,survey_date:form.get('survey_date'),notes:form.get('notes')});navigate('/surveys/'+survey._id+'/upload') }
-    catch(err){setMsg(errorMessage(err))}finally{setBusy(false)}
-  }
-  return <><div className="actions registry-toolbar"><LinkButton to="/farm-surveys/new">{t("Create farm survey")}</LinkButton></div><Header title={t("Survey Area Selection")} intro={t("Choose the area, section and date for your survey.")} action={<Link to="/uploads" className="button secondary">{t("Resume a survey")}</Link>}/>
-    {!data?<Panel title={t("Survey Details")}><Pending error={error} retry={reload}/></Panel>:!data.length?<Panel title={t("Survey Details")}><Empty>{t("No survey areas have been assigned to you.")}</Empty></Panel>:<>
-    <Panel title={t("Survey Details")}><form className="form selection-form" onSubmit={submit}>
+  return <><Header title="Survey Areas" action={<LinkButton to="/uploads">{t("Upload Images")}</LinkButton>}/>
+    {!data?<Pending error={error} retry={reload}/>:!data.length?<Empty>{t("No survey areas have been assigned to you.")}</Empty>:<>
+    <Panel title="Assigned land areas"><div className="filters">
       <label>{t("Area")}<select aria-label={t("Area")} required value={selected} onChange={e=>{setSelected(e.target.value);setSection('')}}><option value="">{t("Select an assigned area")}</option>{data.map(a=><option key={a._id} value={a._id}>{a.region} / {a.farm}</option>)}</select></label>
       <label>{t("Section")}<select aria-label={t("Section")} required disabled={!area} value={section} onChange={e=>setSection(e.target.value)}><option value="">{t("Select a section")}</option>{area?.sections.map(x=><option key={x}>{x}</option>)}</select></label>
-      <label>{t("Survey date")}<input type="date" name="survey_date" required defaultValue={today()}/></label>
-      <label className="wide">{t("Notes")}<textarea name="notes" rows={1} maxLength={3000} placeholder={t("Add notes (optional)")}/></label>
-      {msg&&<p className="alert" role="alert">{msg}</p>}<button className="button" disabled={busy||!area||!section}>{busy?t('Creating…'):t('Confirm and upload')}</button>
-    </form></Panel><div className="dashboard-grid plan-grid"><Panel title={t("Survey Area Map")}><SectionMap area={area} section={section}/>{area&&<small>{t("Schematic section layout")}</small>}</Panel><Panel title={t("Survey Plan")}>
+    </div></Panel><div className="dashboard-grid plan-grid"><Panel title={t("Survey Area Map")}><SectionMap area={area} section={section}/>{area&&<small>{t("Schematic section layout")}</small>}</Panel><Panel title={t("Survey Plan")}>
       {area ? <dl className="facts"><div><dt>{t("Selected area")}</dt><dd>{area.region} · {area.farm}</dd></div><div><dt>{t("Total sections")}</dt><dd>{area.sections.length} ({area.sections.join(", ")})</dd></div><div><dt>{t("Flight height")}</dt><dd>{area.flight_plan?.altitude_m ?? '—'} m</dd></div><div><dt>{t("Flight duration")}</dt><dd>{area.flight_plan?.duration_min ?? '—'} min</dd></div><div><dt>{t("Image type")}</dt><dd>{area.flight_plan?.image_type ?? '—'}</dd></div></dl>:<Empty>{t("Select an area to see the survey plan.")}</Empty>}
     </Panel></div></>}
   </>
@@ -186,7 +171,7 @@ export function NewSurvey() {
 type Queue = 'reports'|'uploads'|'results'|'review-send'|'reviews'|'decisions'|'plans'
 const queueCopy = {
   reports: {title:'Reports',intro:'Search and open your survey records.',panel:'Survey Records',empty:'No surveys match these filters.',action:'Open'},
-  uploads: {title:'Upload Survey Images',intro:'Resume a survey to add top-view or close-view images.',panel:'Open Surveys',empty:'There are no draft surveys to upload. Start a survey to add images.',action:'Open upload'},
+  uploads: {title:'Resume a survey',intro:'Resume a survey to add top-view or close-view images.',panel:'Open Surveys',empty:'There are no draft surveys to upload. Start a survey to add images.',action:'Open upload'},
   results: {title:'AI Analysis Results',intro:'Open a survey to inspect its images, fruit findings and harvest assessment.',panel:'Analysis Surveys',empty:'No surveys match these filters.',action:'View results'},
   'review-send': {title:'Review & Send to Manager',intro:'Verify the fruit evidence, add notes and submit the harvest request.',panel:'Supervisor Review Queue',empty:'No draft surveys are waiting for review.',action:'Open review'},
   reviews: {title:'Survey Reviews',intro:'Inspect the evidence and notes submitted by your supervisors.',panel:'Submitted Surveys',empty:'There are no survey reviews waiting for you.',action:'Open review'},
@@ -211,6 +196,7 @@ export function SurveyList({kind}: {kind: Queue}) {
   const farmer=params.get('farmer_id')||'', farm=params.get('farm_id')||''
   const {data: areas,error: areasError,reload: reloadAreas}=useData<Area[]>('/areas')
   const search=new URLSearchParams({limit:'25',offset:String(page*25)})
+  if(kind==='uploads')search.set('for_upload','true')
   if(status)search.set('state',status)
   if(area)search.set('area',area)
   if(query)search.set('q',query)
@@ -229,13 +215,14 @@ export function SurveyList({kind}: {kind: Queue}) {
   }
   const scopedAreas=areas?.filter(item=>!supervisor||item.supervisor_id===supervisor)
   const supervisors=[...new Map(areas?.map(item=>[item.supervisor_id,item.supervisor_name]))]
+  if(kind==='uploads'&&(!farmer||!farm))return <Navigate to="/uploads" replace/>
   return <>
-    <Header title={copy.title} intro={query?t('Survey results for “')+query+'”':copy.intro}
-      action={kind==='uploads'?<LinkButton to="/areas">{t("New survey")}</LinkButton>:undefined}/>
+    <Header title={copy.title} intro={kind==='uploads'?[params.get('farmer_name')||farmer,params.get('farm_name')||farm].join(' · '):query?t('Survey results for “')+query+'”':copy.intro}
+      action={kind==='uploads'?<LinkButton to="/uploads">{t("New survey")}</LinkButton>:undefined}/>
     <Panel title={t("Filters")}>
       {(areasError)&&<Pending error={areasError} retry={reloadAreas}/>}
       <div className="filters queue-filters">
-        <ValueHelp label="Farmer" kind="farmer" value={farmer?{_id:farmer,name:params.get('farmer_name')||undefined}:null}
+        {kind!=='uploads'&&<><ValueHelp label="Farmer" kind="farmer" value={farmer?{_id:farmer,name:params.get('farmer_name')||undefined}:null}
           onChange={row=>{const next=new URLSearchParams(params);['farmer_id','farmer_name','farm_id','farm_name','page'].forEach(k=>next.delete(k));if(row){next.set('farmer_id',row._id);next.set('farmer_name',row.name||'')}setParams(next)}}/>
         <ValueHelp label="Farm" kind="farm" disabled={!farmer} context={{farmer_id:farmer}} value={farm?{_id:farm,name:params.get('farm_name')||undefined}:null}
           onChange={row=>{const next=new URLSearchParams(params);['farm_id','farm_name','page'].forEach(k=>next.delete(k));if(row){next.set('farm_id',row._id);next.set('farm_name',row.name||'')}setParams(next)}}/>
@@ -245,7 +232,8 @@ export function SurveyList({kind}: {kind: Queue}) {
           next.delete('area');next.delete('page');setParams(next)
         }}><option value="">{t("All supervisors")}</option>{supervisors.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>}
         <label>{t("Area")}<select value={area} onChange={e=>filter('area',e.target.value)}><option value="">{t("All areas")}</option>{scopedAreas?.map(item=><option key={item._id} value={item._id}>{item.name}</option>)}</select></label>
-        {!closed&&<label>{t("Status")}<select value={state} onChange={e=>filter('state',e.target.value)}>{!editable&&<option value="">{t("All statuses")}</option>}{(editable?['reviewable','draft','recheck','supervisor_review']:['draft','supervisor_review','submitted','recheck','approved','rejected']).map(value=><option key={value} value={value}>{label(value)}</option>)}</select></label>}
+        </>}
+        {!closed&&<label>{t("Status")}<select value={state} onChange={e=>filter('state',e.target.value)}>{!editable&&<option value="">{t("All statuses")}</option>}{(kind==='uploads'?['draft','recheck']:editable?['reviewable','draft','recheck','supervisor_review']:['draft','supervisor_review','submitted','recheck','approved','rejected']).map(value=><option key={value} value={value}>{label(value)}</option>)}</select></label>}
         {kind==='reports'&&<form className="report-search" key={query} onSubmit={e=>{e.preventDefault();filter('q',String(new FormData(e.currentTarget).get('q')||'').trim())}}>
           <label>{t("Find survey")}<input type="search" name="q" defaultValue={query} maxLength={100} placeholder={t("Area, section or supervisor")}/></label><button className="button secondary">{t("Search")}</button>
         </form>}

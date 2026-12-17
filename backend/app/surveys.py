@@ -21,9 +21,8 @@ EDITABLE = {"draft", "recheck"}
 
 class NewSurvey(BaseModel):
     area_id: str | None = None
-    section: str = ""
     farmer_id: str | None = None
-    farm_id: str | None = None
+    farm_id: str = Field(min_length=1)
     section_id: str | None = None
     survey_date: date
     notes: str = Field("", max_length=3000)
@@ -176,8 +175,14 @@ def overview(request: Request, survey_date: date, user=Depends(user_required)):
 @router.get("/surveys")
 def surveys(request: Request, state: str | None = None, area: str | None = None, supervisor: str | None = None,
             farmer_id: str | None = None, farm_id: str | None = None,
-            q: str | None = Query(None, max_length=100), offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100), user=Depends(user_required)):
+            for_upload: bool = False, q: str | None = Query(None, max_length=100), offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100), user=Depends(user_required)):
     query = scope(user)
+    if for_upload:
+        staff(user, "supervisor")
+        if not farmer_id or not farm_id:
+            raise HTTPException(422, "Select a farmer and farm to resume a survey.")
+        query.update(supervisor_id=user["_id"], author_role={"$ne": "farmer"}, running_job=None,
+                     state=state if state in EDITABLE else {"$in": sorted(EDITABLE)})
     if farmer_id:
         if user["role"] == "farmer" and farmer_id != user["_id"]:
             raise HTTPException(404, "Farmer not found.")
@@ -187,7 +192,7 @@ def surveys(request: Request, state: str | None = None, area: str | None = None,
         query["farm_id"] = farm_id
     if area:
         query["area_id"] = area
-    if state:
+    if state and not for_upload:
         query["state"] = {"$in": ["draft", "recheck", "supervisor_review"]} if state == "reviewable" else state
     if supervisor and user["role"] == "manager":
         query["supervisor_id"] = supervisor
@@ -199,36 +204,32 @@ def surveys(request: Request, state: str | None = None, area: str | None = None,
             "total": store.count_documents(query)}
 
 
+def active_destination(db, farm_id, farmer_id, user):
+    farm, farmer = farm_record(db, farm_id, user, farmer_id)
+    if farm["status"] != "active" or farmer["status"] != "active":
+        raise HTTPException(409, "Choose an active farmer and farm.")
+    return farm, farmer
+
+
 @router.post("/surveys", status_code=201)
 def create(data: NewSurvey, request: Request, user=Depends(user_required)):
     staff(user, "supervisor", "farmer")
     db = request.app.state.db
-    ownership = {"organization_id": organization(user)}
-    if data.farm_id:
-        farm, farmer = farm_record(db, data.farm_id, user, data.farmer_id)
-        if farm["status"] != "active" or farmer["status"] != "active":
-            raise HTTPException(409, "Choose an active farmer and farm.")
-        section = next((item for item in farm["sections"] if item["_id"] == data.section_id and item["status"] == "active"), None)
-        if data.section_id and not section:
-            raise HTTPException(422, "Choose a section from this farm.")
-        if data.area_id:
-            raise HTTPException(422, "Choose either a registered farm or an assigned area.")
-        supervisor_id = user["_id"] if user["role"] == "supervisor" else farm["supervisor_id"]
-        supervisor = db.users.find_one({"_id": supervisor_id, "role": "supervisor", **organization_scope(user)}, {"name": 1})
-        ownership.update(farmer_id=farmer["_id"], farmer_name=farmer["name"], farm_id=farm["_id"], farm_name=farm["name"],
-                         section_id=data.section_id)
-        area_id, area_name, section_name = farm["_id"], farm["name"], section["name"] if section else ""
-        manager_id = farm["manager_id"]
-    else:
-        role(user, "supervisor")
-        row = db.areas.find_one({"_id": data.area_id, **area_scope(user)})
-        if data.farmer_id or data.section_id or not row or data.section not in row["sections"]:
-            raise HTTPException(400, "Choose an assigned area and section.")
-        area_id, area_name, section_name = row["_id"], row["name"], data.section
-        supervisor_id, supervisor, manager_id = user["_id"], user, row["manager_id"]
-    survey = {"_id": uuid4().hex, **ownership, "area_id": area_id, "area_name": area_name, "section": section_name,
+    if user["role"] == "supervisor" and not data.farmer_id:
+        raise HTTPException(422, "Select a farmer before selecting a farm.")
+    if data.area_id:
+        raise HTTPException(422, "Select a registered farm for this survey.")
+    farm, farmer = active_destination(db, data.farm_id, data.farmer_id, user)
+    section = next((item for item in farm["sections"] if item["_id"] == data.section_id and item["status"] == "active"), None)
+    if data.section_id and not section:
+        raise HTTPException(422, "Choose a section from this farm.")
+    supervisor_id = user["_id"] if user["role"] == "supervisor" else farm["supervisor_id"]
+    supervisor = db.users.find_one({"_id": supervisor_id, "role": "supervisor", **organization_scope(user)}, {"name": 1})
+    survey = {"_id": uuid4().hex, "organization_id": organization(user),
+              "farmer_id": farmer["_id"], "farmer_name": farmer["name"], "farm_id": farm["_id"], "farm_name": farm["name"],
+              "section_id": data.section_id, "area_id": farm["_id"], "area_name": farm["name"], "section": section["name"] if section else "",
               "supervisor_id": supervisor_id, "supervisor_name": (supervisor or {}).get("name", ""),
-              "manager_id": manager_id, "created_by": user["_id"], "created_by_name": user["name"], "author_role": user["role"],
+              "manager_id": farm["manager_id"], "created_by": user["_id"], "created_by_name": user["name"], "author_role": user["role"],
               "survey_date": data.survey_date.isoformat(), "notes": data.notes.strip(), "state": "draft",
               "source": "actual", "images": [], "review": {}, "history": [], "revision": 0,
               "created_at": now(), "updated_at": now()}
@@ -253,6 +254,9 @@ def upload(ident: str, request: Request, image: UploadFile = File(...),
     survey = get_survey(db, ident, user)
     capture_allowed(survey, user)
     editable(survey)
+    if not survey.get("farmer_id") or not survey.get("farm_id"):
+        raise HTTPException(409, "Select a farmer and farm in a new survey to upload images.")
+    active_destination(db, survey["farm_id"], survey["farmer_id"], user)
     if len(survey["images"]) >= 40:
         raise HTTPException(422, "The survey already has 40 images.")
     content = image.file.read(request.app.state.settings.max_upload + 1)

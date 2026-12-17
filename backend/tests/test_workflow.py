@@ -23,6 +23,19 @@ from backend.app.tree_counting import provider_for
 from backend.tree_count.tests.test_v5 import crown, label, response as gemini_response
 
 
+def register_test_farm(client, headers):
+    location = {"state": "Andhra Pradesh", "district": "West Godavari", "mandal": "Palakollu", "village": "Example"}
+    owner = client.post("/api/v1/farmers", headers=headers, json={
+        **location, "name": "Survey Farmer", "mobile": "9888888888"})
+    owner.raise_for_status()
+    owner_id = owner.json()["_id"]
+    farm = client.post(f"/api/v1/farmers/{owner_id}/farms", headers=headers, json={
+        **location, "name": "Survey Farm", "land_area": 10, "land_unit": "acres",
+        "crop_type": "Oil Palm", "plantation_type": "oil_palm"})
+    farm.raise_for_status()
+    return {"farmer_id": owner_id, "farm_id": farm.json()["_id"]}
+
+
 class StubEngine(FruitEngine):
     def resolve_config(self, config):
         return config
@@ -111,6 +124,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("HttpOnly", response.headers["set-cookie"])
         return {"Authorization": "Bearer " + response.json()["access_token"]}
 
+    def new_survey(self, headers):
+        destination = register_test_farm(self.client, headers)
+        response = self.client.post("/api/v1/surveys", headers=headers, json={
+            **destination, "survey_date": date.today().isoformat()})
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()
+
     def wait_job(self, job, headers):
         for _ in range(120):
             result = self.client.get("/api/v1/jobs/" + job, headers=headers).json()
@@ -137,9 +157,8 @@ class WorkflowTests(unittest.TestCase):
     def test_survey_analysis_submission_recheck_and_approval(self):
         s = self.login("supervisor")
         m = self.login("manager")
-        survey = self.client.post("/api/v1/surveys", headers=s, json={"area_id":"demo-area-1","section":"A1","survey_date":date.today().isoformat()})
-        self.assertEqual(survey.status_code, 201, survey.text)
-        ident = survey.json()["_id"]
+        survey = self.new_survey(s)
+        ident = survey["_id"]
         path = "/api/v1/surveys/" + ident
         self.assertEqual(self.client.post(path+"/decision",headers=m,json={"action":"approve"}).status_code,409)
         ids = []
@@ -167,7 +186,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.post(path+"/decision",headers=s,json=request).json()["state"],"submitted")
         decision = self.client.post(path+"/decision",headers=m,json={"action":"approve","approved_date":date.today().isoformat()})
         self.assertEqual(decision.json()["state"],"approved",decision.text)
-        self.assertEqual(self.client.post(path+"/decision",headers=m,json={"action":"progress","progress":"completed"}).json()["plan"]["progress"],"completed")
+        self.assertEqual(self.client.post(path+"/decision",headers=m,json={"action":"progress","progress":"completed","completion":{"actual_date":date.today().isoformat(),"quantity":100,"unit":"kg"}}).json()["plan"]["progress"],"completed")
         self.assertTrue(self.client.get("/api/v1/notifications",headers=s).json())
         self.assertTrue(self.app.state.db.surveys.find_one({"_id":ident})["history"])
 
@@ -178,9 +197,7 @@ class WorkflowTests(unittest.TestCase):
             self.app.state.tree = create_app(self.settings, self.engine).state.tree
         supervisor = self.login("supervisor")
         manager = self.login("manager")
-        survey = self.client.post("/api/v1/surveys", headers=supervisor, json={
-            "area_id": "demo-area-1", "section": "A1", "survey_date": date.today().isoformat(),
-        }).json()
+        survey = self.new_survey(supervisor)
         path = f"/api/v1/surveys/{survey['_id']}"
         photos = [self.photo(color) for color in ("green", "orange", "black", "blue")]
         ids = []
@@ -239,13 +256,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(annotation.headers["cache-control"], "private, no-store")
         with Image.open(BytesIO(annotation.content)) as jpeg:
             self.assertEqual((jpeg.format, jpeg.size), ("JPEG", (128, 128)))
-        self.app.state.db.surveys.update_one({"_id": survey["_id"]}, {"$set": {"manager_id": "different-manager"}})
+        self.app.state.db.surveys.update_one({"_id": survey["_id"]}, {"$set": {"organization_id": "different-organization"}})
         self.assertEqual(self.client.get(annotation_url, headers=manager).status_code, 404)
 
     def test_tree_batch_reuses_client_and_retries_only_pending_stage(self):
         self.app.state.tree = provider_for("gemini", "tree-only-fixture")
         headers = self.login("supervisor")
-        survey_id = "demo-survey-1"
+        survey_id = self.new_survey(headers)["_id"]
         path = f"/api/v1/surveys/{survey_id}/images"
         ids = []
         for color in ("green", "yellow"):

@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useState, type FormEvent } 
 import { ArrowRight, BarChart3, Bell, ChevronDown, CircleHelp, ClipboardCheck, ClipboardList, FileText, LayoutGrid, Leaf, LogOut, MapPin, Menu, Search, Send, Sprout, Upload, UserRound, X } from 'lucide-react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, login, logout, refreshSession, errorMessage, type User } from './api'
-import { Areas, Dashboard, NewSurvey, SurveyList } from './Dashboard'
+import { Areas, Dashboard, AssignedAreas, SurveyList } from './Dashboard'
 import { SurveyPage } from './Survey'
 import { Empty, Header, Panel, Pending, label, prettyDate, useData } from './shared'
 import type { Notice } from './types'
@@ -136,9 +136,10 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
           {farmer&&<Route path="/my-surveys" element={<FarmSurveys user={user}/>}/>}
           {farmer&&<Route path="/my-harvests" element={<><Header title="My Harvests"/><Harvests user={user} farmerId={user._id}/></>}/>}
           {farmer&&<Route path="/my-profile/:tab?" element={<FarmerProfile user={user}/>}/>}
-          {!farmer&&<Route path="/areas" element={manager?<Areas/>:<NewSurvey/>}/>}
-          {!farmer&&!manager&&<Route path="/areas/new" element={<NewSurvey/>}/>}
-          {!farmer&&!manager&&<Route path="/uploads" element={<SurveyList kind="uploads"/>}/>}
+          {!farmer&&<Route path="/areas" element={manager?<Areas/>:<AssignedAreas/>}/>}
+          {!farmer&&!manager&&<Route path="/areas/new" element={<Navigate to="/uploads" replace/>}/>}
+          {!farmer&&!manager&&<Route path="/uploads" element={<FarmSurveyForm user={user}/>}/>}
+          {!farmer&&!manager&&<Route path="/uploads/drafts" element={<SurveyList kind="uploads"/>}/>}
           {!farmer&&!manager&&<Route path="/results" element={<SurveyList kind="results"/>}/>}
           {!farmer&&!manager&&<Route path="/review-send" element={<SurveyList kind="review-send"/>}/>}
           {manager&&<Route path="/reviews" element={<SurveyList kind="reviews"/>}/>}
