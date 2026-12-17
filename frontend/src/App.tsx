@@ -169,8 +169,8 @@ function ActivateFarmer({secret,close}:{secret:string;close:()=>void}) {
   return <main className="login-page"><div className="login-card"><Brand/><h1>{t('Activate Farmer Account')}</h1>
     {ready?<><p>{t('Account activated. Sign in with your email or Farmer ID.')}</p><button className="button" onClick={close}>{t('Sign in')}</button></>:
     <form className="form" onSubmit={e=>void activate(e)}>
-      <label>{t('New Password')}<input name="password" type="password" minLength={12} maxLength={256} autoComplete="new-password" required/></label>
-      <label>{t('Confirm Password')}<input name="confirm" type="password" minLength={12} maxLength={256} autoComplete="new-password" required/></label>
+      <label>{t('New Password')}<input name="password" type="password" minLength={5} maxLength={256} autoComplete="new-password" required/></label>
+      <label>{t('Confirm Password')}<input name="confirm" type="password" minLength={5} maxLength={256} autoComplete="new-password" required/></label>
       {error&&<p className="alert" role="alert">{error}</p>}<button className="button" disabled={busy}>{t('Activate')}</button>
     </form>}</div></main>
 }
