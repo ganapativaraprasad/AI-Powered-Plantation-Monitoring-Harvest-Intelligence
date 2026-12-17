@@ -231,7 +231,7 @@ export function SurveyList({kind}: {kind: Queue}) {
   const supervisors=[...new Map(areas?.map(item=>[item.supervisor_id,item.supervisor_name]))]
   return <>
     <Header title={copy.title} intro={query?t('Survey results for “')+query+'”':copy.intro}
-      action={kind==='reports'?<LinkButton to="/performance">{t("Model Performance")}</LinkButton>:kind==='uploads'?<LinkButton to="/areas">{t("New survey")}</LinkButton>:undefined}/>
+      action={kind==='uploads'?<LinkButton to="/areas">{t("New survey")}</LinkButton>:undefined}/>
     <Panel title={t("Filters")}>
       {(areasError)&&<Pending error={areasError} retry={reloadAreas}/>}
       <div className="filters queue-filters">
