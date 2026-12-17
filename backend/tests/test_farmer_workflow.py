@@ -7,6 +7,7 @@ from secrets import token_urlsafe
 from backend.app.auth import passwords
 from backend.app.harvests import attach_intervals
 from backend.app.migrate_farmer_context import migrate
+from backend.app.seed import seed_farmers
 from backend.tests import test_workflow
 
 
@@ -133,6 +134,24 @@ class FarmerWorkflowTests(unittest.TestCase):
         self.app.state.db.farms.update_one({"_id": land}, {"$set": {"supervisor_id": "another"}})
         self.assertEqual(self.api("GET", "/survey-lands", supervisor)["total"], 0)
         self.api("PUT", path+"?version=1", supervisor, 404, json=polygon)
+
+    def test_demo_farms_are_mapped_and_reseed_preserves_edits(self):
+        db = self.app.state.db
+        seed_farmers(db)
+        db.farms.update_one({"_id": "FARM-DEMO-001"}, {"$set": {"name": "Edited demo farm"}})
+        seed_farmers(db)
+        supervisor = self.login("supervisor")
+        manager = self.login("manager")
+        farmers = self.api("GET", "/farmers", supervisor)
+        self.assertEqual((farmers["total"], farmers["summary"]["farms"]), (3, 4))
+        lands = self.api("GET", "/survey-lands", supervisor)
+        self.assertEqual(lands, self.api("GET", "/survey-lands", manager))
+        self.assertEqual(lands["total"], 4)
+        self.assertTrue(all(land["boundary_source"] == "demo" for land in lands["items"]))
+        farm = self.api("GET", "/farms/FARM-DEMO-001", supervisor)["farm"]
+        self.assertEqual(farm["name"], "Edited demo farm")
+        self.assertEqual(farm["farmer_id"], "FRM-DEMO-001")
+        self.assertEqual(len(farm["sections"]), 2)
 
     def test_farm_evidence_and_harvest_workflow(self):
         supervisor = self.login("supervisor")

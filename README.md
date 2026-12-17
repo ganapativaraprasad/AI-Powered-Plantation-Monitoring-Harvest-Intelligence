@@ -41,7 +41,7 @@ Once MongoDB is running, create the demo accounts and sample surveys from the re
 .\.venv\Scripts\python.exe -m backend.app.seed
 ```
 
-This loads three assigned areas, four sample surveys, and demo fruit and tree-count results. Rerun the seed when you want to restore the demo credentials. It resets both demo passwords and signs out both accounts. Add `--custom-passwords` to the seed command to choose two distinct passwords of at least 12 characters.
+This loads three assigned areas, four sample surveys, three fictional farmers, four mapped demo farms, and demo fruit and tree-count results. Rerun the seed when you want to restore the demo credentials. It resets both demo passwords and signs out both accounts. Add `--custom-passwords` to the seed command to choose two distinct passwords of at least 12 characters.
 
 ## Start the servers
 
