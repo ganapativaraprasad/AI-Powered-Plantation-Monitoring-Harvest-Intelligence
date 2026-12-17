@@ -56,7 +56,7 @@ def main():
 
             def sign_in(tab, role):
                 tab.goto(root, wait_until="domcontentloaded")
-                tab.get_by_label("Email address").fill(role+"@plantation.local")
+                tab.get_by_label("Email or demo username").fill(role)
                 tab.get_by_label("Password").fill(passwords[role])
                 tab.get_by_role("button", name="Continue").click()
                 expect(tab.get_by_role("heading", name=role.title()+" Overview", exact=False)).to_be_visible(timeout=12000)

@@ -58,6 +58,6 @@ Gemini 3.6 Flash succeeded on T4 and T7 and returned service errors on T2 and T8
 ## Start the app
 
 ```powershell
-Set-Location -LiteralPath 'C:\Users\prasa\OneDrive\Desktop\projects\Palm tree'
-.\.venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1
+# Start in the repository root.
+.\.venv\Scripts\python.exe -m streamlit run backend/fruit_engine/app.py --server.address 127.0.0.1
 ```

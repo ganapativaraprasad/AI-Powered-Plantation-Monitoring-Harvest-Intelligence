@@ -9,7 +9,7 @@ const messages: Record<string,string> = {
   "Plantation Intelligence": "తోట సమాచారం",
   "Sign in": "లాగిన్ అవ్వండి",
   "Open your plantation workspace.": "మీ తోట వివరాలు చూడండి.",
-  "Email address": "ఈమెయిల్ చిరునామా",
+  "Email or demo username": "ఈమెయిల్ లేదా డెమో వినియోగదారు పేరు",
   "Password": "పాస్‌వర్డ్",
   "Signing in…": "లాగిన్ అవుతోంది…",
   "Continue": "కొనసాగండి",

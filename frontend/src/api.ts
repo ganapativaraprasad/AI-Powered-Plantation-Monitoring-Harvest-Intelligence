@@ -32,7 +32,9 @@ api.interceptors.response.use(response => response, async error => {
   }
   return api.request(config)
 })
-export async function login(email: string, password: string) {
+export async function login(identifier: string, password: string) {
+  const username = identifier.trim().toLowerCase()
+  const email = username === 'supervisor' || username === 'manager' ? `${username}@plantation.local` : identifier
   const { data } = await api.post<Session>('/auth/login', { email, password }, {timeout: readTimeout})
   token = data.access_token
   return data.user
