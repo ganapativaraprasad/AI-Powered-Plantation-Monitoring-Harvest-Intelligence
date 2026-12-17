@@ -2,7 +2,7 @@
 import io
 from datetime import date
 from re import escape, fullmatch
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from bson import ObjectId
@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, OperationFailure
 
 from .auth import user_required
 from .database import now
@@ -367,6 +367,53 @@ def farm_summary(db, farm, farmer, today):
     last = db.surveys.find_one(fields, {"survey_date": 1}, sort=[("survey_date", -1)])
     return {**harvest_metrics(history_rows(db, farmer, farm["_id"]), today), "verified_count": latest_count(db, fields),
             "last_survey_date": last["survey_date"] if last else None}
+
+
+@router.get("/survey-lands")
+def survey_lands(request: Request, user=Depends(user_required)):
+    staff(user)
+    fields = ("name", "farmer_id", "farmer_name", *LOCATIONS, "land_area", "land_unit", "crop_type",
+              "status", "latitude", "longitude", "boundary", "boundary_source", "boundary_version")
+    query = {**organization_scope(user), user["role"] + "_id": user["_id"]}
+    return paged(request.app.state.db.farms, query, request, {"_id", "name"}, "_id", dict.fromkeys(fields, 1))
+
+
+Longitude = Annotated[float, Field(ge=-180, le=180, allow_inf_nan=False)]
+Latitude = Annotated[float, Field(ge=-90, le=90, allow_inf_nan=False)]
+Ring = Annotated[list[tuple[Longitude, Latitude]], Field(min_length=4, max_length=2000)]
+
+
+class LandBoundary(BaseModel):
+    type: Literal["Polygon"]
+    coordinates: list[Ring] = Field(min_length=1, max_length=16)
+
+    @field_validator("coordinates")
+    @classmethod
+    def closed_rings(cls, rings):
+        if any(ring[0] != ring[-1] or len(set(ring)) < 3 for ring in rings):
+            raise ValueError("Each boundary ring must have three distinct corners and be closed.")
+        return rings
+
+
+@router.put("/farms/{ident}/boundary")
+def save_boundary(ident: str, boundary: LandBoundary, request: Request, version: int = 0, user=Depends(user_required)):
+    staff(user, "supervisor")
+    db = request.app.state.db
+    query = {"_id": ident, **organization_scope(user), "supervisor_id": user["_id"]}
+    if not db.farms.find_one(query, {"_id": 1}):
+        raise HTTPException(404, "Farm not found.")
+    query["boundary_version"] = version if version else {"$in": [0, None]}
+    try:
+        result = db.farms.update_one(query, {"$set": {"boundary": boundary.model_dump(mode="json"),
+                                      "boundary_source": "imported"}, "$inc": {"boundary_version": 1},
+                                      "$push": {"history": {"action": "update_boundary", "user_id": user["_id"], "at": now()}}})
+    except OperationFailure as exc:
+        if exc.code in (16755, 183934, 2):  # Invalid geometry in the 2dsphere index.
+            raise HTTPException(422, "The polygon is invalid. Check its corners and intersections.") from None
+        raise
+    if not result.matched_count:
+        raise HTTPException(409, "The boundary has changed. Refresh before importing again.")
+    return {"boundary_version": version + 1}
 
 
 @router.get("/farms/{ident}", response_model=FarmProfileResponse)

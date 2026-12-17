@@ -6,6 +6,8 @@ Base path is `/api/v1`. [Live OpenAPI](http://127.0.0.1:8000/docs) provides the 
 | --- | --- |
 | POST /auth/login, /auth/refresh, /auth/logout | Start, rotate or revoke sessions |
 | GET /auth/me, /areas | Profile and scoped land assignments |
+| GET /survey-lands | Paged geographic records for farms assigned to the signed-in supervisor or manager |
+| PUT /farms/{id}/boundary?version=N | Assigned supervisor imports a GeoJSON Polygon using the last read boundary version (zero for a first import) |
 | GET, POST /surveys | Filter and page surveys, or create a survey on a registered farm |
 | GET /surveys/{id} | Survey, results, current job and candidate IDs |
 | POST /surveys/{id}/images | Multipart image, view (top or close), optional captured_on ISO date. The survey must belong to an active farmer and farm |

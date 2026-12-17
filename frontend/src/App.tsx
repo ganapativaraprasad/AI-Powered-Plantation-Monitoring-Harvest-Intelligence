@@ -3,11 +3,12 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useState, type FormEvent } 
 import { ArrowRight, BarChart3, Bell, ChevronDown, CircleHelp, ClipboardCheck, ClipboardList, FileText, LayoutGrid, Leaf, LogOut, MapPin, Menu, Search, Send, Sprout, Upload, UserRound, X } from 'lucide-react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, login, logout, refreshSession, errorMessage, type User } from './api'
-import { Areas, Dashboard, AssignedAreas, SurveyList } from './Dashboard'
+import { Areas, Dashboard, SurveyList } from './Dashboard'
 import { SurveyPage } from './Survey'
 import { Empty, Header, Panel, Pending, label, prettyDate, useData } from './shared'
 import type { Notice } from './types'
 
+const SurveyAreas = lazy(() => import('./SurveyAreas'))
 const registry = () => import('./farmers/Directory')
 const farmPages = () => import('./farmers/FarmPage')
 const Farmers = lazy(() => registry().then(module => ({default:module.Farmers})))
@@ -136,7 +137,8 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
           {farmer&&<Route path="/my-surveys" element={<FarmSurveys user={user}/>}/>}
           {farmer&&<Route path="/my-harvests" element={<><Header title="My Harvests"/><Harvests user={user} farmerId={user._id}/></>}/>}
           {farmer&&<Route path="/my-profile/:tab?" element={<FarmerProfile user={user}/>}/>}
-          {!farmer&&<Route path="/areas" element={manager?<Areas/>:<AssignedAreas/>}/>}
+          {!farmer&&<Route path="/areas" element={manager?<Areas/>:<SurveyAreas user={user}/>}/>}
+          {!farmer&&<Route path="/areas/map" element={<SurveyAreas user={user}/>}/>}
           {!farmer&&!manager&&<Route path="/areas/new" element={<Navigate to="/uploads" replace/>}/>}
           {!farmer&&!manager&&<Route path="/uploads" element={<FarmSurveyForm user={user}/>}/>}
           {!farmer&&!manager&&<Route path="/uploads/drafts" element={<SurveyList kind="uploads"/>}/>}
