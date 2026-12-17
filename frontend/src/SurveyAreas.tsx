@@ -7,6 +7,7 @@ import { api, errorMessage, readTimeout, type User } from './api'
 import { t } from './language'
 import { Badge, Header, Panel, Pending, useData } from './shared'
 import { Facts, fmt, type Farm, type Page } from './farmers/tables'
+import PlaceSearch, { type MapPlace } from './PlaceSearch'
 import './survey-areas.css'
 
 type Polygon = {type:'Polygon'; coordinates:[number,number][][]}
@@ -51,16 +52,37 @@ function textNode(value:string) {
   return el
 }
 
-function LandMap({lands,selection,onSelect,language}:{lands:Land[];selection:Selection|null;onSelect:(value:Selection)=>void;language:string}) {
+function LandMap({lands,selection,onSelect,language}:{lands:Land[];selection:Selection|null;onSelect:(value:Selection|null)=>void;language:string}) {
   const container=useRef<HTMLDivElement>(null)
   const instance=useRef<L.Map|null>(null)
+  const placeMarker=useRef<L.Marker|null>(null)
   const [zoom,setZoom]=useState(10)
   const [tileError,setTileError]=useState(false)
+  const removePlace=useCallback(()=>{
+    placeMarker.current?.remove()
+    placeMarker.current=null
+  },[])
   const fit=useCallback(()=>{
+    removePlace()
     const box=bounds(lands)
     if(box.isValid())instance.current?.fitBounds(box,{padding:[35,35],maxZoom:12,animate:false})
     else instance.current?.setView([16.75,81.5],9,{animate:false})
-  },[lands])
+  },[lands,removePlace])
+  function showPlace(place:MapPlace) {
+    const map=instance.current
+    if(!map)return
+    onSelect(null)
+    removePlace()
+    if(place.bounds)map.fitBounds(place.bounds,{paddingTopLeft:[35,65],paddingBottomRight:[35,30],maxZoom:17,animate:false})
+    else map.setView(place.point,place.zoom,{animate:false})
+    const pin=textNode('')
+    pin.className='place-pin'
+    const label=[place.name,place.address].filter(Boolean).join(', ')
+    placeMarker.current=L.marker(place.point,{title:label,alt:label,zIndexOffset:1000,
+      icon:L.divIcon({className:'land-marker',html:pin,iconSize:[20,20],iconAnchor:[10,19],popupAnchor:[0,-18]})})
+      .bindPopup(textNode(label),{autoPan:false}).addTo(map)
+    placeMarker.current.openPopup()
+  }
   useEffect(()=>{
     const el=container.current!
     const map=L.map(el,{minZoom:2,maxZoom:19,scrollWheelZoom:false,zoomControl:false})
@@ -75,12 +97,13 @@ function LandMap({lands,selection,onSelect,language}:{lands:Land[];selection:Sel
     map.on('zoomend',()=>setZoom(map.getZoom()))
     const observer=new ResizeObserver(()=>map.invalidateSize())
     observer.observe(el)
-    return ()=>{observer.disconnect();map.remove();instance.current=null}
-  },[])
+    return ()=>{observer.disconnect();removePlace();map.remove();instance.current=null}
+  },[removePlace])
   useEffect(()=>{fit()},[fit])
   useEffect(()=>{
     const map=instance.current
     if(!map||!selection)return
+    removePlace()
     if(selection.kind==='region'){
       const box=bounds(lands.filter(r=>selection.ids.includes(r._id)))
       if(box.isValid())map.fitBounds(box,{padding:[40,40],maxZoom:16,animate:false})
@@ -90,7 +113,7 @@ function LandMap({lands,selection,onSelect,language}:{lands:Land[];selection:Sel
       const box=bounds([land])
       if(box.isValid())map.fitBounds(box,{padding:[44,44],maxZoom:17,animate:false})
     }
-  },[lands,selection])
+  },[lands,selection,removePlace])
   useEffect(()=>{
     const map=instance.current
     if(!map)return
@@ -135,6 +158,7 @@ function LandMap({lands,selection,onSelect,language}:{lands:Land[];selection:Sel
   return <div className="land-map-frame">
     <div className="land-map" ref={container} role="region" aria-label={t('Land map')}/>
     <button className="map-fit" onClick={fit} title={t('Fit mapped lands')} aria-label={t('Fit mapped lands')}><LocateFixed size={18}/></button>
+    <PlaceSearch onSelect={showPlace}/>
     {tileError&&<span className="tile-notice" role="status">{t('Base map tiles unavailable')}</span>}
   </div>
 }

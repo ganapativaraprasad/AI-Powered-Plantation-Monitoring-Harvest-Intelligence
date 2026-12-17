@@ -5,10 +5,57 @@ from getpass import getpass
 
 from .auth import passwords
 from .database import connect, now, prepare
+from .ownership import DEFAULT_ORG
+from .seed_demo_boundaries import DEMO_PARCELS
 from .settings import Settings
 
 
 DEMO_PASSWORD = "12345"
+DEMO_FARMERS = (
+    ("Lakshmi (Demo)", (("Canal View Demo Farm", 10), ("East Grove Demo Farm", 8))),
+    ("Ravi (Demo)", (("Delta Palm Demo Farm", 14),)),
+    ("Meera (Demo)", (("West Grove Demo Farm", 9),)),
+)
+
+
+def seed_farmers(db):
+    stamp = now()
+    location = {"state": "Andhra Pradesh", "district": "West Godavari",
+                "mandal": "Veeravasaram", "village": "Veeravasaram"}
+    demo = {"organization_id": DEFAULT_ORG, "status": "active", "source": "demo_seed"}
+    farm_number = 0
+    for number, (name, farms) in enumerate(DEMO_FARMERS, 1):
+        farmer_id = f"FRM-DEMO-{number:03d}"
+        mobile = f"000000{number:04d}"
+        db.farmers.update_one({"_id": farmer_id}, {"$setOnInsert": {
+            **demo, **location, "name": name, "user_id": farmer_id,
+            "mobile": mobile, "mobile_key": mobile, "email": f"farmer{number}@example.invalid",
+            "language": "en", "address": "Fictional demo registration", "postal_code": "",
+            "registered_by": "demo-supervisor", "registered_name": "supervisor",
+            "registered_at": stamp, "registered_date": date.today().isoformat(),
+            "updated_at": stamp, "updated_by": "supervisor",
+            "history": [{"action": "create", "at": stamp, "user_id": "demo-supervisor"}],
+        }}, upsert=True)
+        for farm_name, acres in farms:
+            farm_number += 1
+            farm_id = f"FARM-DEMO-{farm_number:03d}"
+            corners = DEMO_PARCELS[farm_id]
+            longitudes, latitudes = zip(*corners)
+            db.farms.update_one({"_id": farm_id}, {"$setOnInsert": {
+                **demo, **location, "name": farm_name, "farmer_id": farmer_id, "farmer_name": name,
+                "land_area": acres, "land_unit": "acres", "land_acres": acres,
+                "crop_type": "Oil Palm", "plantation_type": "oil_palm",
+                "description": "Fictional demonstration farm with an illustrative parcel.",
+                "latitude": (min(latitudes) + max(latitudes)) / 2,
+                "longitude": (min(longitudes) + max(longitudes)) / 2,
+                "boundary": {"type": "Polygon", "coordinates": [[*corners, corners[0]]]},
+                "boundary_source": "demo", "boundary_version": 1,
+                "sections": [{"_id": f"SEC-DEMO-{farm_number:03d}-{section.upper()}", "name": f"{section} block",
+                              "area": acres / 2, "status": "active"} for section in ("North", "South")],
+                "supervisor_id": "demo-supervisor", "manager_id": "demo-manager",
+                "created_at": stamp, "created_by": "demo-supervisor",
+                "history": [{"action": "create", "at": stamp, "user_id": "demo-supervisor"}],
+            }}, upsert=True)
 
 
 def seed(db, supervisor_password=DEMO_PASSWORD, manager_password=DEMO_PASSWORD):
@@ -81,7 +128,8 @@ def main():
         db = client[settings.database]
         prepare(db)
         seed(db, *demo_passwords)
-    print("Seeded supervisor@plantation.local and manager@plantation.local.")
+        seed_farmers(db)
+    print("Seeded demo accounts, surveys, farmers and farms.")
 
 
 if __name__ == "__main__":

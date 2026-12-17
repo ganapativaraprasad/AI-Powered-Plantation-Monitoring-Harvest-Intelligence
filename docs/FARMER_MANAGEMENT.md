@@ -24,6 +24,10 @@ Supervisors open **Survey Areas** to explore their assigned farms. Managers can 
 
 A registered GPS coordinate appears as a point. To add a parcel outline, the assigned supervisor selects the farm and chooses **Import GeoJSON boundary**. Supply a Polygon or a single polygon Feature, in longitude–latitude order, with closed rings. Farms without coordinates or an outline remain in the list. Illustrative demo parcels are labeled separately on screen.
 
+Use **Search for a place** on the map to look up a town, address, or landmark. Enter a query such as `Palakollu, Andhra Pradesh`, press **Search**, and choose a result to zoom to its location. Enter coordinates as `latitude, longitude` to jump directly to a point. **Fit mapped lands** returns the map to the farms in the current list.
+
+Place names are searched with [Photon](https://github.com/komoot/photon) using OpenStreetMap data. The public endpoint supports occasional demo searches. Set `VITE_PLACE_SEARCH_URL` in `frontend/.env` to your Photon API URL for a dedicated service and restart Vite. The seed creates fictional farmer profiles with illustrative boundaries and sections. Farmer sign-in is enabled through the usual activation flow.
+
 ## Migration
 
 1. Back up MongoDB. Register known farmers and farms first. Confirm ownership from an authoritative record.
