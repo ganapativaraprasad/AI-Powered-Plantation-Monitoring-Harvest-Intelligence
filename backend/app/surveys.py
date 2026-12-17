@@ -12,29 +12,53 @@ from typing import Literal
 
 from .auth import role, user_required
 from .database import now
+from .harvests import Completion, actual_values, local_today
+from .ownership import capture_allowed, context, farm_record, organization, organization_scope, staff
 
 router = APIRouter(tags=["Survey workflow"])
 EDITABLE = {"draft", "recheck"}
 
 
 class NewSurvey(BaseModel):
-    area_id: str
-    section: str
+    area_id: str | None = None
+    section: str = ""
+    farmer_id: str | None = None
+    farm_id: str | None = None
+    section_id: str | None = None
     survey_date: date
     notes: str = Field("", max_length=3000)
 
 
 class Decision(BaseModel):
-    action: Literal["save_review", "submit", "manager_note", "recheck", "approve", "reject", "progress"]
+    action: Literal["save_review", "submit", "manager_note", "recheck", "approve", "reject", "progress", "submit_evidence", "return_evidence"]
     notes: str = Field("", max_length=3000)
     candidate_ids: list[str] = Field(default_factory=list, max_length=80)
     proposed_date: date | None = None
     approved_date: date | None = None
     progress: Literal["not_started", "in_progress", "completed"] | None = None
+    completion: Completion | None = None
 
 
 def scope(user):
-    return {user["role"] + "_id": user["_id"]}
+    org = organization_scope(user)
+    if user["role"] == "farmer":
+        return {**org, "farmer_id": user["_id"], "farm_id": {"$type": "string"}}
+    staff(user)
+    return {**org, "$and": [{"$or": [{user["role"] + "_id": user["_id"]}, {"farm_id": {"$type": "string"}}]}]}
+
+
+def area_scope(user):
+    staff(user)
+    return {**organization_scope(user), user["role"] + "_id": user["_id"]}
+
+
+def survey_notice(db, row, state, recipients):
+    stamp = now()
+    for recipient in set(filter(None, recipients)):
+        db.notifications.insert_one({"_id": uuid4().hex, **context(row), "user_id": recipient,
+                                     "survey_id": row["_id"], "status": state,
+                                     "subject": row["area_name"], "message": f'{row["area_name"]} · Survey {state}',
+                                     "created_at": stamp, "read": False})
 
 
 def get_survey(db, ident, user):
@@ -81,7 +105,7 @@ def candidates(db, row):
 @router.get("/areas")
 def areas(request: Request, user=Depends(user_required)):
     db = request.app.state.db
-    items = list(db.areas.find(scope(user)).sort("name", 1))
+    items = list(db.areas.find(area_scope(user)).sort("name", 1))
     people = {row["_id"]: row["name"] for row in db.users.find(
         {"_id": {"$in": list({item["supervisor_id"] for item in items})}}, {"name": 1})}
     for item in items:
@@ -151,17 +175,25 @@ def overview(request: Request, survey_date: date, user=Depends(user_required)):
 
 @router.get("/surveys")
 def surveys(request: Request, state: str | None = None, area: str | None = None, supervisor: str | None = None,
+            farmer_id: str | None = None, farm_id: str | None = None,
             q: str | None = Query(None, max_length=100), offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100), user=Depends(user_required)):
     query = scope(user)
+    if farmer_id:
+        if user["role"] == "farmer" and farmer_id != user["_id"]:
+            raise HTTPException(404, "Farmer not found.")
+        query["farmer_id"] = farmer_id
+    if farm_id:
+        farm_record(request.app.state.db, farm_id, user, farmer_id)
+        query["farm_id"] = farm_id
     if area:
         query["area_id"] = area
     if state:
-        query["state"] = state
+        query["state"] = {"$in": ["draft", "recheck", "supervisor_review"]} if state == "reviewable" else state
     if supervisor and user["role"] == "manager":
         query["supervisor_id"] = supervisor
     if q and q.strip():
         match = {"$regex": escape(q.strip()), "$options": "i"}
-        query["$or"] = [{field: match} for field in ("area_name", "section", "supervisor_name", "state")]
+        query["$or"] = [{field: match} for field in ("_id", "area_name", "section", "supervisor_name", "state", "farmer_name", "farm_name")]
     store = request.app.state.db.surveys
     return {"items": list(store.find(query).sort("updated_at", -1).skip(offset).limit(limit)),
             "total": store.count_documents(query)}
@@ -169,12 +201,34 @@ def surveys(request: Request, state: str | None = None, area: str | None = None,
 
 @router.post("/surveys", status_code=201)
 def create(data: NewSurvey, request: Request, user=Depends(user_required)):
-    role(user, "supervisor")
-    row = request.app.state.db.areas.find_one({"_id": data.area_id, **scope(user)})
-    if not row or data.section not in row["sections"]:
-        raise HTTPException(400, "Choose an assigned area and section.")
-    survey = {"_id": uuid4().hex, "area_id": row["_id"], "area_name": row["name"], "section": data.section,
-              "supervisor_id": user["_id"], "supervisor_name": user["name"], "manager_id": row["manager_id"],
+    staff(user, "supervisor", "farmer")
+    db = request.app.state.db
+    ownership = {"organization_id": organization(user)}
+    if data.farm_id:
+        farm, farmer = farm_record(db, data.farm_id, user, data.farmer_id)
+        if farm["status"] != "active" or farmer["status"] != "active":
+            raise HTTPException(409, "Choose an active farmer and farm.")
+        section = next((item for item in farm["sections"] if item["_id"] == data.section_id and item["status"] == "active"), None)
+        if data.section_id and not section:
+            raise HTTPException(422, "Choose a section from this farm.")
+        if data.area_id:
+            raise HTTPException(422, "Choose either a registered farm or an assigned area.")
+        supervisor_id = user["_id"] if user["role"] == "supervisor" else farm["supervisor_id"]
+        supervisor = db.users.find_one({"_id": supervisor_id, "role": "supervisor", **organization_scope(user)}, {"name": 1})
+        ownership.update(farmer_id=farmer["_id"], farmer_name=farmer["name"], farm_id=farm["_id"], farm_name=farm["name"],
+                         section_id=data.section_id)
+        area_id, area_name, section_name = farm["_id"], farm["name"], section["name"] if section else ""
+        manager_id = farm["manager_id"]
+    else:
+        role(user, "supervisor")
+        row = db.areas.find_one({"_id": data.area_id, **area_scope(user)})
+        if data.farmer_id or data.section_id or not row or data.section not in row["sections"]:
+            raise HTTPException(400, "Choose an assigned area and section.")
+        area_id, area_name, section_name = row["_id"], row["name"], data.section
+        supervisor_id, supervisor, manager_id = user["_id"], user, row["manager_id"]
+    survey = {"_id": uuid4().hex, **ownership, "area_id": area_id, "area_name": area_name, "section": section_name,
+              "supervisor_id": supervisor_id, "supervisor_name": (supervisor or {}).get("name", ""),
+              "manager_id": manager_id, "created_by": user["_id"], "created_by_name": user["name"], "author_role": user["role"],
               "survey_date": data.survey_date.isoformat(), "notes": data.notes.strip(), "state": "draft",
               "source": "actual", "images": [], "review": {}, "history": [], "revision": 0,
               "created_at": now(), "updated_at": now()}
@@ -195,9 +249,9 @@ def detail(ident: str, request: Request, user=Depends(user_required)):
 def upload(ident: str, request: Request, image: UploadFile = File(...),
            view: Literal["top", "close"] = Form(...), captured_on: date | None = Form(None),
            user=Depends(user_required)):
-    role(user, "supervisor")
     db = request.app.state.db
     survey = get_survey(db, ident, user)
+    capture_allowed(survey, user)
     editable(survey)
     if len(survey["images"]) >= 40:
         raise HTTPException(422, "The survey already has 40 images.")
@@ -212,8 +266,10 @@ def upload(ident: str, request: Request, image: UploadFile = File(...),
     if any(item["digest"] == validated.digest and item["view"] == view for item in survey["images"]):
         raise HTTPException(409, "This image has already been uploaded to this category.")
     mime = {".png": "image/png", ".webp": "image/webp"}.get("." + name.rsplit(".", 1)[-1].lower(), "image/jpeg")
-    media = request.app.state.bucket.upload_from_stream(name, content, metadata={"survey_id": ident})
-    item = {"_id": uuid4().hex, "grid_id": str(media), "name": name, "view": view, "digest": validated.digest,
+    item_id = uuid4().hex
+    metadata = {**context(survey), "survey_id": ident, "image_id": item_id}
+    media = request.app.state.bucket.upload_from_stream(name, content, metadata=metadata)
+    item = {"_id": item_id, **metadata, "uploaded_at": now(), "uploaded_by": user["_id"], "uploader_name": user["name"], "grid_id": str(media), "name": name, "view": view, "digest": validated.digest,
             "bytes": len(content), "mime": mime, "captured_on": captured_on.isoformat() if captured_on else None}
     try:
         revise(db, survey, lambda row: row["images"].append(item))
@@ -241,9 +297,9 @@ def download(ident: str, image_id: str, request: Request, user=Depends(user_requ
 
 @router.delete("/surveys/{ident}/images/{image_id}", status_code=204)
 def remove(ident: str, image_id: str, request: Request, user=Depends(user_required)):
-    role(user, "supervisor")
     db = request.app.state.db
     survey = get_survey(db, ident, user)
+    capture_allowed(survey, user)
     editable(survey)
     item = stored_image(survey, image_id)
     if db.results.find_one({"survey_id": ident, "image_ids": image_id}):
@@ -258,9 +314,24 @@ def decision(ident: str, data: Decision, request: Request, user=Depends(user_req
     row = get_survey(db, ident, user)
     notes = data.notes.strip()
     action = data.action
-    if action in {"save_review", "submit"}:
-        role(user, "supervisor")
+    if action == "submit_evidence":
+        role(user, "farmer")
+        capture_allowed(row, user)
         editable(row)
+        if not notes or not row["images"]:
+            raise HTTPException(422, "Add field observations and upload at least one image.")
+    elif action == "return_evidence":
+        role(user, "supervisor")
+        if row["state"] != "supervisor_review" or not notes:
+            raise HTTPException(422, "Add a reason to request new evidence.")
+    elif action in {"save_review", "submit"}:
+        role(user, "supervisor")
+        if row["state"] != "supervisor_review":
+            capture_allowed(row, user)
+            editable(row)
+            if row.get("author_role") == "farmer":
+                raise HTTPException(409, "Wait for the farmer to submit evidence.")
+
         allowed = {item["id"] for item in candidates(db, row)}
         if not set(data.candidate_ids) <= allowed:
             raise HTTPException(422, "Choose candidates supported by this survey's fruit evidence.")
@@ -268,6 +339,8 @@ def decision(ident: str, data: Decision, request: Request, user=Depends(user_req
             raise HTTPException(422, "Verify a candidate, add observations and propose a harvest date.")
     else:
         role(user, "manager")
+        if row["manager_id"] != user["_id"]:
+            raise HTTPException(403, "Only the responsible manager can decide this survey.")
         expected = "approved" if action == "progress" else "submitted"
         if row["state"] != expected:
             raise HTTPException(409, "This action is unavailable in the current survey state.")
@@ -278,15 +351,29 @@ def decision(ident: str, data: Decision, request: Request, user=Depends(user_req
         if action == "progress" and not data.progress:
             raise HTTPException(422, "Choose an execution status.")
 
+    completion = None
+    if action == "progress" and row.get("farm_id"):
+        if row["plan"].get("actual_date"):
+            raise HTTPException(409, "This harvest already has recorded completion.")
+        if data.progress == "completed":
+            if not data.completion:
+                raise HTTPException(422, "Enter the actual harvest date, quantity and unit.")
+            completion = actual_values(data.completion, local_today(request))
     stamp = now()
     def apply(survey):
+        if action == "submit_evidence":
+            survey["field_observations"] = notes
+        if action == "return_evidence":
+            survey["supervisor_notes"] = notes
         if action in {"save_review", "submit"}:
+            survey["supervisor_id"] = user["_id"]
+            survey["supervisor_name"] = user["name"]
             survey["review"] = {"notes": notes, "candidate_ids": list(dict.fromkeys(data.candidate_ids)),
                                 "proposed_date": data.proposed_date.isoformat() if data.proposed_date else None,
                                 "verified_by": user["_id"], "verified_at": stamp}
         if action in {"manager_note", "approve", "reject", "recheck"}:
             survey["manager_notes"] = notes
-        states = {"submit": "submitted", "approve": "approved", "reject": "rejected", "recheck": "recheck"}
+        states = {"submit_evidence": "supervisor_review", "return_evidence": "recheck", "submit": "submitted", "approve": "approved", "reject": "rejected", "recheck": "recheck"}
         if action in states:
             survey["state"] = states[action]
         if action == "approve":
@@ -294,13 +381,16 @@ def decision(ident: str, data: Decision, request: Request, user=Depends(user_req
                               "approved_at": stamp, "progress": "not_started"}
         if action == "progress":
             survey["plan"]["progress"] = data.progress
+            if completion:
+                survey["plan"].update(**completion, completed_by=user["_id"], completed_at=stamp)
         survey["history"].append({"action": action, "notes": notes, "user": user["name"], "at": stamp})
     updated = revise(db, row, apply)
-    if action in {"submit", "approve", "reject", "recheck"}:
-        recipient = row["manager_id"] if action == "submit" else row["supervisor_id"]
-        db.notifications.insert_one({"_id": uuid4().hex, "user_id": recipient, "survey_id": ident,
-                                     "message": f'{row["area_name"]} · Survey {updated["state"]}',
-                                     "created_at": stamp, "read": False})
+    if action == "submit":
+        survey_notice(db, row, "submitted", [row["manager_id"], row.get("farmer_id")])
+    elif action == "submit_evidence":
+        survey_notice(db, row, "supervisor_review", [row["supervisor_id"]])
+    elif action in {"approve", "reject", "recheck", "return_evidence"} or completion:
+        survey_notice(db, row, "completed" if completion else updated["state"], [row["supervisor_id"], row.get("farmer_id")])
     return updated
 
 

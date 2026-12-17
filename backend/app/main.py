@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pymongo.errors import PyMongoError
 
-from . import analysis, auth, surveys
+from . import analysis, auth, harvests, registry, surveys
 from .database import connect, prepare
 from .engine import FruitEngine
 from .settings import Settings
@@ -39,7 +39,7 @@ def create_app(settings=None, engine=None):
     app.state.tree = provider_for(settings.tree_provider, tree_key)
     app.add_middleware(CORSMiddleware, allow_origins=list(settings.origins), allow_credentials=True,
                        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], allow_headers=["*"])
-    for router in (auth.router, surveys.router, analysis.router):
+    for router in (auth.router, surveys.router, analysis.router, harvests.router, registry.router):
         app.include_router(router, prefix="/api/v1")
 
     @app.exception_handler(PyMongoError)

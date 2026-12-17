@@ -53,6 +53,7 @@ From the project root, run `.\.venv\Scripts\python.exe -m streamlit run backend/
 ## Handoff
 
 - [Screen checklist](docs/SCREEN_IMPLEMENTATION_CHECKLIST.md)
+- [Farmer management and migration](docs/FARMER_MANAGEMENT.md)
 - [Architecture](docs/APPLICATION_ARCHITECTURE.md)
 - [API documentation](docs/API_DOCUMENTATION.md)
 - [Tree-count integration](docs/TREE_COUNT_INTEGRATION_GUIDE.md)

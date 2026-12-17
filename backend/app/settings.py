@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class Settings:
     def __init__(self):
         values = {**dotenv_values(ROOT / "backend/.env"), **os.environ}
+        self.organization_timezone = values.get("ORGANIZATION_TIMEZONE", "Asia/Kolkata")
         self.environment = values.get("APP_ENV", "development")
         self.mongodb_uri = values.get("MONGODB_URI", "mongodb://127.0.0.1:27017")
         self.database = values.get("MONGODB_DATABASE", "plantation_intelligence")

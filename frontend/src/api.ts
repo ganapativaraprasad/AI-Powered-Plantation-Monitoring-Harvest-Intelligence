@@ -7,7 +7,7 @@ export const api = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1', withCredentials: true,
 })
 let token: string | null = null
-export type User = { _id: string; name: string; email: string; role: 'supervisor' | 'manager' }
+export type User = { _id: string; name: string; email: string; role: 'supervisor' | 'manager' | 'farmer'; language?: string }
 type Session = { user: User; access_token: string }
 let renewing: Promise<User> | null = null
 export function refreshSession() {
@@ -48,7 +48,7 @@ function describeError(error: unknown) {
     if (error.code==='ECONNABORTED') return 'The backend did not respond. Check that it is running, then try again.'
     const detail: unknown = error.response?.data?.detail
     return typeof detail === 'string' ? detail : Array.isArray(detail)
-      ? detail.map(item => item.msg).join(' ') : 'The application server could not be reached.'
+      ? detail.map(item => t(String(item.msg).replace(/^Value error, /,''))).join(' ') : 'The application server could not be reached.'
   }
   return error instanceof Error ? error.message : 'The action could not be completed.'
 }

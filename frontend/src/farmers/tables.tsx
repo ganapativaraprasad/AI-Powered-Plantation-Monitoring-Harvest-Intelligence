@@ -1,0 +1,186 @@
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, ListFilter, Search } from 'lucide-react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { t } from '../language'
+import { api, readTimeout } from '../api'
+import { Badge, Empty, Pending, useData } from '../shared'
+import type { ImageRecord, Result, Survey } from '../types'
+
+export type Page<T> = { items: T[]; total: number }
+export type RecordRow = { _id: string }
+export type Filters = Record<string, string>
+export type Farmer = RecordRow & {name:string; mobile:string; email:string; language:string; state:string; district:string;
+  mandal:string; village:string; address:string; postal_code:string; status:string; registered_name:string; registered_by:string;
+  registered_date:string; updated_at:string; updated_by:string; account_active:boolean; photo_id?:string;
+  farm_count:number; land_acres:number; last_actual_date?:string; days_since?:number}
+export type Section = RecordRow & {name:string; area?:number; status:string}
+export type Farm = RecordRow & {name:string; farmer_id:string; farmer_name:string; state:string; district:string; mandal:string;
+  village:string; land_area:number; land_unit:string; crop_type:string; plantation_type:string; planted?:string;
+  estimated_count?:number; latitude?:number; longitude?:number; description?:string; status:string; sections:Section[];
+  last_survey_date?:string; last_actual_date?:string; days_since?:number; verified_count?:{count:number}}
+export type Summary = {farms:number; active_farms:number; land_acres:number; completed_count:number; last_actual_date?:string;
+  verified_count?:{count:number; survey_id:string}; surveys:number; active_surveys:number; pending_supervisor:number;
+  active_plans:number; upcoming:number}
+export type FarmerDetail = {farmer:Farmer; summary:Summary; recent:(Result & {survey_id:string})[]}
+export type Harvest = RecordRow & {farm_id:string; farm_name:string; section?:string; section_id?:string; survey_id?:string;
+  source:string; status:string; previous_actual_date?:string; proposed_date?:string; approved_date?:string; actual_date?:string;
+  interval?:number; quantity?:number; unit?:string; notes?:string; event_reference?:string}
+export type HistoryMetrics = {days_since?:number; average_interval?:number; median_interval?:number; previous_actual_date?:string}
+export type HarvestPage = Page<Harvest> & {summary:{completed_count:number; quantity_kg:number; last_actual_date?:string; upcoming:number; due_for_inspection:number};
+  farm_metrics:Record<string,HistoryMetrics>; section_metrics:Record<string,HistoryMetrics>}
+export type FarmSurvey = Survey & {created_by_name?:string; analysis_status?:string; image_count?:number}
+export type ImageRow = RecordRow & {image:ImageRecord & {uploaded_at?:string; uploader_name?:string}; survey_id:string; analysis_status:string; annotation?:string}
+
+type Column<T> = {label:string; key?:string; numeric?:boolean; value:(row:T)=>ReactNode}
+export const fmt = (value?:number|null) => value == null ? '—' : new Intl.NumberFormat('en-IN', {maximumFractionDigits:2}).format(value)
+
+export function Bread({items}:{items:[string,string?][]}) {
+  return <nav className="farmer-breadcrumb" aria-label={t('Breadcrumb')}>
+    {items.map(([name,path],i)=><span key={i}>{i>0&&<span aria-hidden="true"> / </span>}{path?<Link to={path}>{t(name)}</Link>:<span aria-current="page">{t(name)}</span>}</span>)}
+  </nav>
+}
+
+export function Facts({items}:{items:[string,ReactNode][]}) {
+  return <dl className="facts registry-facts">{items.map(([key,value])=><div key={key}><dt>{t(key)}</dt><dd>{value??'—'}</dd></div>)}</dl>
+}
+
+export function Indicators({items}:{items:[string,ReactNode][]}) {
+  return <div className="registry-indicators">{items.map(([key,value])=><div key={key}><span>{t(key)}</span><strong>{value??'—'}</strong></div>)}</div>
+}
+
+export function Table<T extends RecordRow>({columns,items,onSort,sort,direction}:{columns:Column<T>[];items:T[];onSort?:(key:string)=>void;sort?:string;direction?:string}) {
+  if(!items.length)return <Empty>{t('No matching records.')}</Empty>
+  return <div className="table-wrap registry-table" role="region" aria-label={t('Results table')} tabIndex={0}><table><thead><tr>{columns.map(({label,key,numeric})=>{
+    const active=Boolean(onSort && key && key===sort)
+    const SortIcon=active?(direction==='-1'?ArrowDown:ArrowUp):ArrowDownUp
+    return <th key={label} scope="col" className={numeric?'number':''} aria-sort={active?(direction==='-1'?'descending':'ascending'):undefined}>
+      {key&&onSort?<button type="button" className="sort-button" onClick={()=>onSort(key)}>
+        <span>{t(label)}</span><SortIcon className="sort-icon" aria-hidden="true"/>
+      </button>:t(label)}
+    </th>
+  })}</tr></thead>
+    <tbody>{items.map(row=><tr key={row._id}>{columns.map(({label,value,numeric})=><td key={label} className={numeric?'number':''}>{value(row)}</td>)}</tr>)}</tbody></table></div>
+}
+
+export function Pager({total,offset,limit,change,sizes=true}:{total:number;offset:number;limit:number;change:(offset:number,limit:number)=>void;sizes?:boolean}) {
+  return <div className="registry-pager"><span aria-live="polite">{total?Math.min(offset+1,total):0}–{Math.min(offset+limit,total)} / {total}</span>
+    {sizes&&<label>{t('Rows per page')} <select value={limit} onChange={e=>change(0,+e.target.value)}>{[10,20,30,50,100].map(n=><option key={n}>{n}</option>)}</select></label>}
+    <button type="button" className="icon-button" aria-label={t('Previous page')} disabled={offset===0} onClick={()=>change(Math.max(0,offset-limit),limit)}><ChevronLeft size={18}/></button>
+    <button type="button" className="icon-button" aria-label={t('Next page')} disabled={offset+limit>=total} onClick={()=>change(offset+limit,limit)}><ChevronRight size={18}/></button>
+  </div>
+}
+
+export function useTable(path:string, extra:Filters={}, defaultSort='') {
+  const [params,setParams]=useSearchParams()
+  const applied=Object.fromEntries(params)
+  const [draft,setDraft]=useState<Filters>(applied)
+  const search=params.toString()
+  useEffect(()=>setDraft(Object.fromEntries(new URLSearchParams(search))),[search])
+  const limit=Number(applied.limit)||30, offset=Math.max(0,Number(applied.offset)||0)
+  const sort=applied.sort||defaultSort, direction=applied.direction||(defaultSort.endsWith('date')||defaultSort.endsWith('_at')?'-1':'1')
+  function replace(values:Filters) {setParams(Object.fromEntries(Object.entries(values).filter(([,value])=>Boolean(value))))}
+  return {url:path+'?'+new URLSearchParams({...applied,...extra,sort,direction,limit:String(limit),offset:String(offset)}),
+    draft,setDraft,sort,direction,offset,limit, active:Object.keys(applied).filter(key=>!['offset','limit','sort','direction'].includes(key)).length,
+    go:()=>replace({...draft,offset:'0',limit:String(limit),sort,direction}),
+    clear:()=>{setDraft({});replace({})},
+    order:(key:string)=>replace({...applied,offset:'0',sort:key,direction:key===sort&&direction==='1'?'-1':'1'}),
+    turn:(next:number,size:number)=>replace({...applied,offset:String(next),limit:String(size)})}
+}
+
+export function FilterBar({controls,openByDefault=false,children}:{controls:ReturnType<typeof useTable>;openByDefault?:boolean;children:ReactNode}) {
+  const [open,setOpen]=useState(openByDefault||controls.active>0)
+  const id=useId()
+  return <section className="panel registry-filters">
+    <button type="button" className="button secondary" aria-controls={id} aria-expanded={open} onClick={()=>setOpen(!open)}><ListFilter size={16}/>{t(open?'Hide Filters':'Show Filters')}{controls.active>0&&` (${controls.active})`}</button>
+    {open&&<form id={id} onSubmit={e=>{e.preventDefault();controls.go()}}>
+      <div className="filter-grid">{children}</div><div className="actions"><button className="button">{t('Go')}</button><button type="button" className="button secondary" onClick={controls.clear}>{t('Clear')}</button></div>
+    </form>}
+  </section>
+}
+
+export function FilterInput({label,name,values,change,type='search',options}:{label:string;name:string;values:Filters;change:(v:Filters)=>void;type?:string;options?:[string,string][]}) {
+  const onChange=(value:string)=>change({...values,[name]:value})
+  return <label>{t(label)}{options?<select value={values[name]||''} onChange={e=>onChange(e.target.value)}><option value="">{t('All')}</option>
+    {options.map(([key,text])=><option key={key} value={key}>{t(text)}</option>)}</select>:
+    <input type={type} value={values[name]||''} onChange={e=>onChange(e.target.value)}/>}</label>
+}
+
+export type ValueRow = RecordRow & {name?:string; mobile?:string; village?:string; district?:string; status?:string; land_area?:number; land_unit?:string; farmer_name?:string}
+export type Selected = {_id:string; name?:string}
+const emptyContext:Filters={}
+export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabled=false,free=false,required=false}:{
+  label:string;kind:string;value:Selected|null;onChange:(value:Selected|null)=>void;context?:Filters;disabled?:boolean;free?:boolean;required?:boolean}) {
+  const id=useId()
+  const input=useRef<HTMLInputElement>(null)
+  const dialog=useRef<HTMLDialogElement>(null)
+  const [text,setText]=useState(value?.name||value?._id||'')
+  const [focused,setFocused]=useState(false),[index,setIndex]=useState(-1),[query,setQuery]=useState('')
+  const [modal,setModal]=useState(false),[search,setSearch]=useState(''),[applied,setApplied]=useState('')
+  const [extra,setExtra]=useState<Filters>({}),[appliedExtra,setAppliedExtra]=useState<Filters>({})
+  const [offset,setOffset]=useState(0),[pick,setPick]=useState<ValueRow>()
+  useEffect(()=>{if(!focused)setText(value?.name||value?._id||'')},[value?._id,value?.name,focused])
+  useEffect(()=>{const timer=window.setTimeout(()=>setQuery(text.trim()),250);return()=>clearTimeout(timer)},[text])
+  useEffect(()=>{if(modal)dialog.current?.showModal()},[modal])
+  const base='/value-help/'+kind+'?'
+  function choose(item:ValueRow|null) {
+    input.current?.setCustomValidity('');onChange(item);setText(item?.name||item?._id||'');setIndex(-1);setFocused(false)
+  }
+  function finish() {setModal(false);setFocused(false);window.requestAnimationFrame(()=>input.current?.focus())}
+  function open() {setModal(true);setSearch(text);setApplied(text);setOffset(0);setPick(undefined);setExtra({});setAppliedExtra({})}
+  const show=focused&&!modal&&text.trim().length>=1&&query===text.trim()&&(free||text!==(value?.name||value?._id))
+  const suggestion=useData<Page<ValueRow>>(show?base+new URLSearchParams({...context,q:query,limit:'6'}):'',0,loadHelp)
+  const results=useData<Page<ValueRow>>(modal?base+new URLSearchParams({...context,...appliedExtra,q:applied,offset:String(offset),limit:'10'}):'',0,loadHelp)
+  const hits=suggestion.data?.items||[]
+  const display=(row:ValueRow)=>row.name&&row.name!==row._id?row._id+' — '+row.name:row._id
+  const idLabel=kind==='farmer'?'Farmer ID':kind==='farm'?'Farm ID':'ID'
+  const nameLabel=kind==='farmer'?'Farmer Name':kind==='farm'?'Farm Name':'Name'
+  const columns:Column<ValueRow>[]=[{label:idLabel,value:r=><label className="check"><input type="radio" name={id} checked={pick?._id===r._id} onChange={()=>setPick(r)}/><span>{r._id}</span></label>},{label:nameLabel,value:r=>r.name}]
+  if(kind==='farmer')columns.push({label:'Mobile Number',value:r=>r.mobile},{label:'Village',value:r=>r.village},{label:'District',value:r=>r.district})
+  if(kind==='farm')columns.push({label:'Farmer Name',value:r=>r.farmer_name},{label:'Village',value:r=>r.village},{label:'Land Area',value:r=>fmt(r.land_area)+' '+t(r.land_unit||'')})
+  if(['farmer','farm'].includes(kind))columns.push({label:'Status',value:r=>r.status&&<Badge value={r.status}/>})
+  return <div className="value-help"><label htmlFor={id}>{t(label)}{required&&' *'}</label><div className="value-input">
+    <input ref={input} id={id} value={text} disabled={disabled} required={required} autoComplete="off" role="combobox" aria-autocomplete="list"
+      aria-expanded={show&&hits.length>0} aria-controls={show&&hits.length?id+'-options':undefined}
+      aria-activedescendant={show&&hits[index]?id+'-'+index:undefined} onFocus={()=>setFocused(true)} onBlur={()=>setFocused(false)}
+      onChange={e=>{setText(e.target.value);setFocused(true);setIndex(-1);onChange(free&&e.target.value?{_id:e.target.value,name:e.target.value}:null)}}
+      onInvalid={e=>e.currentTarget.setCustomValidity(t('Select a value or fill in this field.'))}
+      onInput={e=>e.currentTarget.setCustomValidity('')}
+      onKeyDown={e=>{
+        if(e.key==='Escape'&&modal){e.stopPropagation();return}
+        if(e.key==='F4'){e.preventDefault();open()}
+        else if(e.key==='Escape'){setFocused(false)}
+        else if(show&&hits.length&&(e.key==='ArrowDown'||e.key==='ArrowUp')){e.preventDefault();setIndex(v=>e.key==='ArrowDown'?(v+1)%hits.length:v<=0?hits.length-1:v-1)}
+        else if(e.key==='Enter'&&show&&hits[index]){e.preventDefault();choose(hits[index])}
+      }}/>
+    {text&&<button type="button" className="icon-button" aria-label={t('Clear')+' '+t(label)} onClick={()=>choose(null)}>×</button>}
+    <button type="button" className="icon-button" disabled={disabled} aria-label={t('Value Help')+' · '+t(label)} onClick={open}><Search size={17}/></button>
+    {show&&hits.length>0&&<ul id={id+'-options'} role="listbox">{hits.map((row,i)=><li id={id+'-'+i} role="option" aria-selected={i===index} key={row._id}
+      onMouseDown={e=>e.preventDefault()} onClick={()=>choose(row)}>{display(row)}</li>)}</ul>}
+  </div>
+  {modal&&<dialog ref={dialog} className="value-dialog" onCancel={e=>{e.preventDefault();finish()}} aria-labelledby={id+'-title'}>
+    <h2 id={id+'-title'}>{t('Value Help')} · {t(label)}</h2>
+    <div className="filter-grid"><label>{t('Search')}<input autoFocus value={search} onChange={e=>setSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();setApplied(search);setAppliedExtra(extra);setOffset(0);setPick(undefined)}}}/></label>
+      {['farmer','farm'].includes(kind)&&<><FilterInput label="Village" name="village" values={extra} change={setExtra}/>
+      <FilterInput label="Status" name="status" values={extra} change={setExtra} options={activeOptions}/></>}
+    </div>
+    <div className="actions"><button type="button" className="button" onClick={()=>{setApplied(search);setAppliedExtra(extra);setOffset(0);setPick(undefined)}}>{t('Go')}</button>
+      <button type="button" className="button secondary" onClick={()=>{setSearch('');setApplied('');setExtra({});setAppliedExtra({});setPick(undefined);setOffset(0)}}>{t('Clear')}</button></div>
+    {results.error||!results.data?<Pending error={results.error} retry={results.reload}/>:<><Table items={results.data.items} columns={columns}/><Pager total={results.data.total} offset={offset} limit={10} change={setOffset} sizes={false}/></>}
+    <div className="actions"><button type="button" className="button" disabled={!pick} onClick={()=>{if(pick)choose(pick);finish()}}>{t('Select')}</button><button type="button" className="button secondary" onClick={finish}>{t('Cancel')}</button></div>
+  </dialog>}
+  </div>
+}
+
+async function loadHelp(path:string,signal:AbortSignal) {
+  if(!path)return {items:[],total:0}
+  return (await api.get<Page<ValueRow>>(path,{signal,timeout:readTimeout})).data
+}
+export const activeOptions:[string,string][]=[['active','Active'],['inactive','Inactive']]
+export const locationFields=['state','district','mandal','village'] as const
+export const locationLabels=['State','District','Mandal','Village']
+
+export function Locations({values,change,free=false}:{values:Filters;change:(v:Filters)=>void;free?:boolean}) {
+  return <>{locationFields.map((key,i)=><ValueHelp key={key} label={locationLabels[i]} kind={key} free={free} required={free}
+    disabled={i>0&&!values[locationFields[i-1]]} context={Object.fromEntries(locationFields.slice(0,i).map(parent=>[parent,values[parent]||'']))}
+    value={values[key]?{_id:values[key]}:null} onChange={row=>{const next={...values,[key]:row?._id||''};locationFields.slice(i+1).forEach(child=>next[child]='');change(next)}}/>)}</>
+}
