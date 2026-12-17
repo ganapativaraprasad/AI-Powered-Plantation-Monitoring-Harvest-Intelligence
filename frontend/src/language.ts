@@ -1,4 +1,10 @@
 const messages: Record<string,string> = {
+  "Choose a farmer, then choose one of their farms.": "ముందుగా రైతును, ఆపై ఆ రైతుకు చెందిన తోటను ఎంచుకోండి.",
+  "Select a farmer and farm to continue.": "కొనసాగించడానికి రైతును, తోటను ఎంచుకోండి.",
+  "Continue to upload": "చిత్రాల అప్‌లోడ్‌కు వెళ్లండి",
+  "Farm selected": "తోట ఎంపికైంది",
+  "This survey has no registered farm.": "ఈ సర్వేకు నమోదైన తోట లేదు.",
+  "Select a farmer and farm to upload images": "చిత్రాలను అప్‌లోడ్ చేయడానికి రైతును, తోటను ఎంచుకోండి",
   "Use a clear photo of an oil palm fruit bunch.": "ఆయిల్ పామ్ గెల స్పష్టంగా కనిపించే ఫోటో తీసుకోండి.",
   "The backend did not respond. Check that it is running, then try again.": "సర్వర్ స్పందించలేదు. మళ్లీ ప్రయత్నించండి.",
   "The application server could not be reached.": "సర్వర్‌కు కనెక్ట్ కాలేదు.",

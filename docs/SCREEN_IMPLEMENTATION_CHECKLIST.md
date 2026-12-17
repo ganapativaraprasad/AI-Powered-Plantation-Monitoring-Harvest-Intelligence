@@ -6,7 +6,7 @@ All 16 pages and embedded mock screens were reviewed. The guide sets the informa
 | --- | --- | --- |
 | 1–4, 11 | Shell and access | Login, Supervisor/Manager navigation, language switch, assigned portfolio |
 | 5 | Supervisor overview | Assigned areas, work queue, surveys, review and harvest requests |
-| 6 | New survey | Region/farm/section, survey date, section map, stored flight plan |
+| 6 | New survey | Registered farmer, dependent farm, optional section and survey date |
 | 7 | Upload | Top-view and close-view groups, previews, capture dates, add/remove |
 | 8 | Progress | Persistent job status and per-image errors |
 | 9 | Results | Mock tree totals, fruit and harvest evidence, expandable diagnostics |

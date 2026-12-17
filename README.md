@@ -80,7 +80,7 @@ Use these accounts in local development after running the seed command.
 | Supervisor | `supervisor` | `supervisor@plantation.local` | `12345` |
 | Manager | `manager` | `manager@plantation.local` | `12345` |
 
-Enter either the username or the email in the sign-in form. The Supervisor can view assigned areas and prepare survey evidence. The Manager can review submissions and make harvest decisions. To create a Farmer login, sign in as the Supervisor and generate an activation link from the farmer's profile. See the [Farmer management guide](docs/FARMER_MANAGEMENT.md).
+Enter either the username or the email in the sign-in form. To upload as a Supervisor, open **Upload Images**, select the farmer, select one of their farms, then choose **Continue to upload**. Register the farmer and farm under **Farmers** first if needed. Uploaded images appear in the farm’s **Images** tab. The Manager can review submissions and make harvest decisions. To create a Farmer login, sign in as the Supervisor and generate an activation link from the farmer's profile. See the [Farmer management guide](docs/FARMER_MANAGEMENT.md).
 
 ## Local settings
 

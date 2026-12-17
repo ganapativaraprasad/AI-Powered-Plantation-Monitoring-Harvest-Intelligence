@@ -346,7 +346,7 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
   }
   return <>
     <ol className="stepper" aria-label={t("Upload progress")}>
-      <li className="complete"><span><Check size={14}/></span>{t("Area Selected")}</li>
+      <li className="complete"><span><Check size={14}/></span>{t("Farm selected")}</li>
       <li aria-current="step"><span>2</span>{t("Upload Images")}</li>
       <li><span>3</span>{t("Review & Submit")}</li>
     </ol>
@@ -556,7 +556,8 @@ export function SurveyPage({user}: {user:User}) {
       <Link className="table-link" to={destination}><ArrowLeft size={16}/> {t("Back to surveys")}</Link></Panel>
   </>
   const {survey:s,job}=data
-  const capture=farmer?s.created_by===user._id:supervisor&&s.supervisor_id===user._id&&s.author_role!=='farmer'
+  const assignedAuthor=farmer?s.created_by===user._id:supervisor&&s.supervisor_id===user._id&&s.author_role!=='farmer'
+  const capture=assignedAuthor&&Boolean(s.farmer_id&&s.farm_id)
   if(!(capture?['upload','progress','results','review']:farmer?['results']:supervisor?['results','review']:['results','review','decision']).includes(current))return <Navigate to={path+'/results'} replace/>
   const tabs=capture?[['upload','Upload images'],['progress','Analysis progress'],['results','AI results'],['review',farmer?'Submit for Supervisor Verification':'Review & send']]:
     farmer?[['results','AI results']]:supervisor?[['results','AI results'],['review','Survey review']]:[['results','Survey evidence'],['review','Survey review'],['decision','Harvest decision']]
@@ -571,9 +572,10 @@ export function SurveyPage({user}: {user:User}) {
   const review=current==='review'||current==='decision'&&!supervisor
   return <>
     <Header title={titles[current]||titles.results} intro={descriptions[current]||descriptions.results} action={<Badge value={s.state}/>}/>
-    <div className="survey-context"><Link className="table-link" to={destination}><ArrowLeft size={15}/> {t("Surveys")}</Link><span>{s.farmer_name&&s.farmer_name+' · '}{s.farm_id?<Link to={'/farms/'+s.farm_id}>{s.area_name}</Link>:s.area_name} · {s.section} · {prettyDate(s.survey_date)}</span></div>
+    <div className="survey-context"><Link className="table-link" to={destination}><ArrowLeft size={15}/> {t("Surveys")}</Link><span>{s.farmer_name&&s.farmer_name+' · '}{s.farm_id?<Link to={'/farms/'+s.farm_id}>{s.farm_name||s.area_name}</Link>:s.area_name}{s.section&&' · '+s.section} · {prettyDate(s.survey_date)}</span></div>
     {error&&<Pending error={error} retry={reload}/>}
     {current==='results'&&job?.active&&<p className="callout" role="status">{t("Analysis is in progress.")} {capture&&<Link to={path+'/progress'}>{t("View analysis progress")}</Link>}</p>}
+    {assignedAuthor&&!capture&&<p className="callout">{t("This survey has no registered farm.")} <Link to="/uploads">{t("Select a farmer and farm to upload images")}</Link></p>}
     {s.source==='seeded'&&<p className="callout">{t("Demonstration survey")}</p>}
     {s.manager_notes&&supervisor&&<p className="callout">{t("Manager note ·")} {s.manager_notes}</p>}
     <nav className="tabs workflow-tabs" aria-label={t("Survey workflow")}>{tabs.map(([stepKey,name])=><NavLink className={current===stepKey?'active':''} key={stepKey} to={path+'/'+stepKey}>{t(name)}</NavLink>)}</nav>

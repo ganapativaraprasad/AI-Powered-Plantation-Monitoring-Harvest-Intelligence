@@ -201,9 +201,9 @@ export function useDirtyForm() {
   return {busy,error,dirty,fieldErrors,changed:()=>setDirty(true),submit,cancel:(to:string)=>{if(!dirty||window.confirm(t('Discard unsaved changes?')))navigate(to)}}
 }
 
-export function FormActions({form,back,children}:{form:ReturnType<typeof useDirtyForm>;back:string;children?:ReactNode}) {
+export function FormActions({form,back,children,submitLabel="Save",disabled=false}:{form:ReturnType<typeof useDirtyForm>;back:string;children?:ReactNode;submitLabel?:string;disabled?:boolean}) {
   return <>{form.error&&<p className="alert" role="alert">{form.error}</p>}<div className="actions">
-    <button className="button" disabled={form.busy}>{t('Save')}</button>{children}
+    <button className="button" disabled={form.busy||disabled}>{t(submitLabel)}</button>{children}
     <button type="button" className="button secondary" disabled={form.busy} onClick={()=>form.cancel(back)}>{t('Cancel')}</button>
   </div></>
 }

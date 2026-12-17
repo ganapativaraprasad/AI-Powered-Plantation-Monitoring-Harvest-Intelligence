@@ -1,5 +1,7 @@
 """Browser workflow smoke against Vite, FastAPI and an isolated MongoDB database."""
+from datetime import date
 from pathlib import Path
+import httpx2
 from io import BytesIO
 from PIL import Image
 from secrets import token_urlsafe
@@ -18,7 +20,7 @@ from backend.app.seed import seed
 from backend.app.settings import Settings
 from backend.app.tree_counting import provider_for
 from backend.tree_count.tests.test_v5 import crown, label, response as gemini_response
-from backend.tests.test_workflow import StubEngine
+from backend.tests.test_workflow import StubEngine, register_test_farm
 
 
 def main():
@@ -48,6 +50,10 @@ def main():
         if not server.started:
             raise RuntimeError(f"Browser test API did not start on port {args.api_port}.")
         seed(app.state.db, passwords["supervisor"], passwords["manager"])
+        with httpx2.Client(base_url=f"http://127.0.0.1:{args.api_port}") as client:
+            auth = client.post("/api/v1/auth/login", json={"email": "supervisor@plantation.local", "password": passwords["supervisor"]})
+            auth.raise_for_status()
+            register_test_farm(client, {"Authorization": "Bearer " + auth.json()["access_token"]})
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(channel=args.browser_channel, headless=True)
             root = args.frontend_url
@@ -83,12 +89,12 @@ def main():
             expect(page.get_by_role("heading", name="Reports")).to_be_visible()
             expect(page.get_by_text("Survey results for “Krishna”")).to_be_visible()
             expect(page.get_by_role("link", name="Open", exact=True).first).to_be_visible()
-            page.get_by_role("link", name="Survey Areas").click()
-            expect(page.get_by_role("heading", name="Survey Area Selection")).to_be_visible()
-            page.get_by_label("Area", exact=True).select_option("demo-area-1")
-            page.screenshot(path=args.screenshot_dir / "area-selection.png")
-            page.get_by_label("Section", exact=True).select_option("A1")
-            page.get_by_role("button", name="Confirm and upload").click()
+            page.get_by_role("link", name="Upload Images", exact=True).click()
+            for field_name, name in (("Farmer *", "Survey Farmer"), ("Farm *", "Survey Farm")):
+                page.get_by_role("combobox", name=field_name, exact=True).fill(name)
+                page.get_by_role("option", name=name, exact=False).click()
+            page.screenshot(path=args.screenshot_dir / "farm-selection.png")
+            page.get_by_role("button", name="Continue to upload").click()
             expect(page.get_by_text("Close View Images", exact=True)).to_be_visible()
             expect(page.get_by_text("Top View Images", exact=True)).to_be_visible()
             page.get_by_role("link", name="Analysis progress").click()
@@ -207,6 +213,8 @@ def main():
             manager.get_by_role("button", name="Approve harvest").click()
             expect(manager.get_by_role("button", name="Save progress")).to_be_visible()
             manager.get_by_label("Execution status").select_option("completed")
+            manager.get_by_label("Actual Harvest Date").fill(date.today().isoformat())
+            manager.get_by_label("Harvest Quantity").fill("100")
             manager.get_by_role("button", name="Save progress").click()
             expect(manager.get_by_role("status")).to_contain_text("Survey updated.")
             manager.get_by_role("link",name="Approved plans").click()
@@ -221,7 +229,7 @@ def main():
             mobile.get_by_role("button",name="Open navigation").click()
             expect(mobile.get_by_role("link",name="Survey Areas")).to_be_visible()
             mobile.get_by_role("link",name="Survey Areas").click()
-            expect(mobile.get_by_role("heading",name="Survey Area Selection")).to_be_visible()
+            expect(mobile.get_by_role("heading",name="Survey Areas")).to_be_visible()
             mobile.goto(results_url, wait_until="domcontentloaded")
             expect(mobile.get_by_role("heading", name="Fruit Details")).to_be_visible()
             mobile.get_by_role("button", name="Tree count", exact=True).click()
@@ -235,7 +243,7 @@ def main():
             mobile.screenshot(path=args.screenshot_dir / "results-mobile.png")
             assert not errors,errors
             browser.close()
-        print("Browser passed: both logins, protected route, dashboards, area creation, upload and progress screens, review, decisions, plans, removed performance route and mobile navigation.")
+        print("Browser passed: both logins, protected route, dashboards, farmer and farm selection, upload and progress screens, review, decisions, plans, removed performance route and mobile navigation.")
     finally:
         server.should_exit = True
         worker.join(12)

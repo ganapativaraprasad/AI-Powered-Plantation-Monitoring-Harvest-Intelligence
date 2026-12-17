@@ -89,6 +89,32 @@ class FarmerWorkflowTests(unittest.TestCase):
         self.api("GET", "/fruit/evaluation/metrics", farmer, 403)
         self.api("GET", "/fruit/models?check=true", farmer, 403)
 
+    def test_supervisor_upload_destination(self):
+        supervisor = self.login("supervisor")
+        owner = self.farmer(supervisor, "9888888888", "Owner")["_id"]
+        other = self.farmer(supervisor, "9888888889", "Other")["_id"]
+        farm = self.farm(owner, supervisor)["_id"]
+        other_farm = self.farm(other, supervisor)["_id"]
+        fields = {"survey_date": "2026-12-05"}
+        self.api("POST", "/surveys", supervisor, 422, json={**fields, "area_id": "demo-area-1", "section": "A1"})
+        self.api("POST", "/surveys", supervisor, 422, json={**fields, "farm_id": farm})
+        self.api("POST", "/surveys", supervisor, 404, json={**fields, "farmer_id": other, "farm_id": farm})
+        options = self.api("GET", f"/value-help/farm?farmer_id={owner}&status=active", supervisor)
+        self.assertEqual([row["_id"] for row in options["items"]], [farm])
+        survey = self.api("POST", "/surveys", supervisor, 201, json={**fields, "farmer_id": owner, "farm_id": farm})
+        ident = survey["_id"]
+        upload = {"files": {"image": ("palm.png", self.photo("green"), "image/png")}, "data": {"view": "top"}}
+        self.api("POST", "/surveys/demo-survey-1/images", supervisor, 409, **upload)
+        image = self.api("POST", f"/surveys/{ident}/images", supervisor, 201, **upload)
+        stored = self.app.state.db["fs.files"].find_one({"metadata.image_id": image["_id"]})
+        for record in [survey, image, stored["metadata"]]:
+            self.assertEqual((record["farmer_id"], record["farm_id"]), (owner, farm))
+        self.assertEqual(self.api("GET", f"/farms/{farm}/images", supervisor)["total"], 1)
+        self.assertEqual(self.api("GET", f"/farms/{other_farm}/images", supervisor)["total"], 0)
+        self.assertEqual(self.api("GET", f"/surveys?for_upload=true&farmer_id={owner}&farm_id={farm}", supervisor)["total"], 1)
+        self.app.state.db.farms.update_one({"_id": farm}, {"$set": {"status": "inactive"}})
+        self.api("POST", f"/surveys/{ident}/images", supervisor, 409, **upload)
+
     def test_farm_evidence_and_harvest_workflow(self):
         supervisor = self.login("supervisor")
         manager = self.login("manager")

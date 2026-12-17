@@ -129,7 +129,7 @@ export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabl
   function open() {setModal(true);setSearch(text);setApplied(text);setOffset(0);setPick(undefined);setExtra({});setAppliedExtra({})}
   const show=focused&&!modal&&text.trim().length>=1&&query===text.trim()&&(free||text!==(value?.name||value?._id))
   const suggestion=useData<Page<ValueRow>>(show?base+new URLSearchParams({...context,q:query,limit:'6'}):'',0,loadHelp)
-  const results=useData<Page<ValueRow>>(modal?base+new URLSearchParams({...context,...appliedExtra,q:applied,offset:String(offset),limit:'10'}):'',0,loadHelp)
+  const results=useData<Page<ValueRow>>(modal?base+new URLSearchParams({...appliedExtra,...context,q:applied,offset:String(offset),limit:'10'}):'',0,loadHelp)
   const hits=suggestion.data?.items||[]
   const display=(row:ValueRow)=>row.name&&row.name!==row._id?row._id+' — '+row.name:row._id
   const idLabel=kind==='farmer'?'Farmer ID':kind==='farm'?'Farm ID':'ID'
@@ -161,7 +161,7 @@ export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabl
     <h2 id={id+'-title'}>{t('Value Help')} · {t(label)}</h2>
     <div className="filter-grid"><label>{t('Search')}<input autoFocus value={search} onChange={e=>setSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();setApplied(search);setAppliedExtra(extra);setOffset(0);setPick(undefined)}}}/></label>
       {['farmer','farm'].includes(kind)&&<><FilterInput label="Village" name="village" values={extra} change={setExtra}/>
-      <FilterInput label="Status" name="status" values={extra} change={setExtra} options={activeOptions}/></>}
+      {!context.status&&<FilterInput label="Status" name="status" values={extra} change={setExtra} options={activeOptions}/>}</>}
     </div>
     <div className="actions"><button type="button" className="button" onClick={()=>{setApplied(search);setAppliedExtra(extra);setOffset(0);setPick(undefined)}}>{t('Go')}</button>
       <button type="button" className="button secondary" onClick={()=>{setSearch('');setApplied('');setExtra({});setAppliedExtra({});setPick(undefined);setOffset(0)}}>{t('Clear')}</button></div>

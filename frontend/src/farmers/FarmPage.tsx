@@ -167,29 +167,35 @@ export function FarmSurveyForm({user}:{user:User}) {
   const form=useDirtyForm()
   const navigate=useNavigate()
   const farm=detail.data?.farm
+  const supervisor=user.role==='supervisor'
+  const ownerId=farm?.farmer_id||owner?._id
   const selectedFarm=farm?{_id:farm._id,name:farm.name}:choice
   async function save(fields:FormData) {
-    if(!selectedFarm)throw new Error('Select a farm from Value Help.')
-    const {data}=await api.post<Survey>('/surveys',{farmer_id:farm?.farmer_id||owner?._id,farm_id:selectedFarm._id,
+    if(!selectedFarm||!ownerId)throw new Error(t('Select a farmer and farm to continue.'))
+    const {data}=await api.post<Survey>('/surveys',{farmer_id:ownerId,farm_id:selectedFarm._id,
       section_id:section?._id,survey_date:fields.get('survey_date'),notes:fields.get('notes')})
     navigate('/surveys/'+data._id+'/upload')
   }
   if(farmId&&(!detail.data||detail.error))return <Pending error={detail.error} retry={detail.reload}/>
   return <>
     <Bread items={ [[user.role==='farmer'?'My Farms':'Farmers',user.role==='farmer'?'/my-farms':'/farmers'],...(farm?[[farm.name,'/farms/'+farm._id] as [string,string]]:[]),['Create Survey']] }/>
-    <Header title="Create Survey" intro={farm?.name}/>
-    <form className="form registry-form" onChange={form.changed} onSubmit={e=>void form.submit(e,save)}>
+    <Header title={supervisor?'Upload Survey Images':'Create Survey'}
+      intro={farm?[farm.farmer_name,farm.name].join(' · '):supervisor?'Choose a farmer, then choose one of their farms.':undefined}
+      action={supervisor&&selectedFarm&&ownerId?<Link className="button secondary" to={'/uploads/drafts?'+new URLSearchParams({
+        farmer_id:ownerId,farmer_name:farm?.farmer_name||owner?.name||ownerId,farm_id:selectedFarm._id,farm_name:selectedFarm.name||selectedFarm._id,
+      })}>{t('Resume a survey')}</Link>:undefined}/>
+    <form className="form registry-form" onChange={e=>{if(['survey_date','notes'].includes(e.target.getAttribute('name')||''))form.changed()}} onSubmit={e=>void form.submit(e,save)}>
       <Panel title="Survey Details"><div className="filter-grid">
         {!farm&&user.role==='supervisor'&&<ValueHelp label="Farmer" kind="farmer" value={owner} required
-          onChange={row=>{form.changed();setOwner(row);setFarm(null);setSection(null)}} context={{status:'active'}}/>}
+          onChange={row=>{setOwner(row);setFarm(null);setSection(null)}} context={{status:'active'}}/>}
         {!farm&&<ValueHelp label="Farm" kind="farm" value={choice} disabled={!owner} required context={{farmer_id:owner?._id||'',status:'active'}}
-          onChange={row=>{form.changed();setFarm(row);setSection(null)}}/>}
+          onChange={row=>{setFarm(row);setSection(null)}}/>}
         <ValueHelp label="Section" kind="section" value={section} disabled={!selectedFarm} context={{farm_id:selectedFarm?._id||'',status:'active'}}
           onChange={row=>{form.changed();setSection(row)}}/>
         <Field label="Survey Date" name="survey_date" type="date" required defaultValue={today()}/>
         <Field label="Field observations" name="notes" type="textarea" maxLength={3000}/>
       </div></Panel>
-      <FormActions form={form} back={farm?'/farms/'+farm._id+'/surveys':user.role==='farmer'?'/my-farms':'/farmers'}/>
+      <FormActions form={form} disabled={!ownerId||!selectedFarm} submitLabel={supervisor?'Continue to upload':'Save'} back={farm?'/farms/'+farm._id+'/surveys':user.role==='farmer'?'/my-farms':'/farmers'}/>
     </form>
   </>
 }
