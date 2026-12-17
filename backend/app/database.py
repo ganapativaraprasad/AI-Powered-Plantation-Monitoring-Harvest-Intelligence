@@ -40,6 +40,7 @@ def prepare(db):
     db.farmers.create_index([("organization_id", 1), ("mobile_key", 1)], unique=True)
     db.farmers.create_index([("organization_id", 1), ("email", 1)], unique=True, partialFilterExpression={"email": {"$gt": ""}})
     db.farmers.create_index([("organization_id", 1), ("name", 1)])
+    db.farms.create_index([("boundary", "2dsphere")])
     db.farms.create_index([("organization_id", 1), ("farmer_id", 1), ("name", 1)])
     db.harvest_records.create_index([("organization_id", 1), ("farm_id", 1), ("event_reference", 1)], unique=True)
     db.harvest_records.create_index([("organization_id", 1), ("farmer_id", 1), ("actual_date", -1)])

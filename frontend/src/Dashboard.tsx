@@ -121,7 +121,7 @@ export function Areas() {
   const supervisors=[...new Map(assignments.map(item=>[item.supervisor_id,item.supervisor_name]))]
   const filteredAreas=assignments.filter(item=>!supervisor||item.supervisor_id===supervisor)
   return <>
-    <Header title={t("Supervisors & Land Areas")} intro={t("View your supervisors and the land areas they manage.")}/>
+    <Header title={t("Supervisors & Land Areas")} intro={t("View your supervisors and the land areas they manage.")} action={<LinkButton to="/areas/map">{t("Land map")}</LinkButton>}/>
     {!data?<Panel title={t("My Supervisors")}><Pending error={error} retry={reload}/></Panel>:<>
       <MetricCards items={[
         {icon:Users,name:'Supervisors',value:supervisors.length},
@@ -152,21 +152,6 @@ export function SectionMap({area,section}: {area?: Area; section?: string}) {
   return <div className="section-map" aria-label={t("Schematic section layout")}>
     {area.sections.map(name=><div key={name} className={name===section?'current':''}><MapPin size={17}/>{name}</div>)}
   </div>
-}
-export function AssignedAreas() {
-  const {data,error,reload}=useData<Area[]>('/areas')
-  const [selected,setSelected]=useState(new URLSearchParams(window.location.search).get('area')||'')
-  const [section,setSection]=useState('')
-  const area=data?.find(item=>item._id===selected)
-  return <><Header title="Survey Areas" action={<LinkButton to="/uploads">{t("Upload Images")}</LinkButton>}/>
-    {!data?<Pending error={error} retry={reload}/>:!data.length?<Empty>{t("No survey areas have been assigned to you.")}</Empty>:<>
-    <Panel title="Assigned land areas"><div className="filters">
-      <label>{t("Area")}<select aria-label={t("Area")} required value={selected} onChange={e=>{setSelected(e.target.value);setSection('')}}><option value="">{t("Select an assigned area")}</option>{data.map(a=><option key={a._id} value={a._id}>{a.region} / {a.farm}</option>)}</select></label>
-      <label>{t("Section")}<select aria-label={t("Section")} required disabled={!area} value={section} onChange={e=>setSection(e.target.value)}><option value="">{t("Select a section")}</option>{area?.sections.map(x=><option key={x}>{x}</option>)}</select></label>
-    </div></Panel><div className="dashboard-grid plan-grid"><Panel title={t("Survey Area Map")}><SectionMap area={area} section={section}/>{area&&<small>{t("Schematic section layout")}</small>}</Panel><Panel title={t("Survey Plan")}>
-      {area ? <dl className="facts"><div><dt>{t("Selected area")}</dt><dd>{area.region} · {area.farm}</dd></div><div><dt>{t("Total sections")}</dt><dd>{area.sections.length} ({area.sections.join(", ")})</dd></div><div><dt>{t("Flight height")}</dt><dd>{area.flight_plan?.altitude_m ?? '—'} m</dd></div><div><dt>{t("Flight duration")}</dt><dd>{area.flight_plan?.duration_min ?? '—'} min</dd></div><div><dt>{t("Image type")}</dt><dd>{area.flight_plan?.image_type ?? '—'}</dd></div></dl>:<Empty>{t("Select an area to see the survey plan.")}</Empty>}
-    </Panel></div></>}
-  </>
 }
 type Queue = 'reports'|'uploads'|'results'|'review-send'|'reviews'|'decisions'|'plans'
 const queueCopy = {

@@ -115,6 +115,25 @@ class FarmerWorkflowTests(unittest.TestCase):
         self.app.state.db.farms.update_one({"_id": farm}, {"$set": {"status": "inactive"}})
         self.api("POST", f"/surveys/{ident}/images", supervisor, 409, **upload)
 
+    def test_land_map_scope_and_boundary_import(self):
+        supervisor = self.login("supervisor")
+        manager = self.login("manager")
+        owner = self.farmer(supervisor, "9888888888", "Survey Owner")["_id"]
+        land = self.farm(owner, supervisor)["_id"]
+        path = f"/farms/{land}/boundary"
+        polygon = {"type": "Polygon", "coordinates": [[[81, 16], [81.01, 16], [81.01, 16.01], [81, 16]]]}
+        self.api("PUT", path, manager, 403, json=polygon)
+        self.api("PUT", path, supervisor, 422, json={"type": "Polygon", "coordinates": [[[200, 16]]]})
+        crossing = [[81, 16], [81.01, 16.01], [81, 16.01], [81.01, 16], [81, 16]]
+        self.api("PUT", path, supervisor, 422, json={"type": "Polygon", "coordinates": [crossing]})
+        self.api("PUT", path, supervisor, json=polygon)
+        self.api("PUT", path, supervisor, 409, json=polygon)
+        row = self.api("GET", "/survey-lands", manager)["items"][0]
+        self.assertEqual((row["boundary"], row["farmer_id"], row["boundary_source"]), (polygon, owner, "imported"))
+        self.app.state.db.farms.update_one({"_id": land}, {"$set": {"supervisor_id": "another"}})
+        self.assertEqual(self.api("GET", "/survey-lands", supervisor)["total"], 0)
+        self.api("PUT", path+"?version=1", supervisor, 404, json=polygon)
+
     def test_farm_evidence_and_harvest_workflow(self):
         supervisor = self.login("supervisor")
         manager = self.login("manager")

@@ -18,6 +18,12 @@ The Supervisor opens **Farmers → Create Farmer**, registers farm details and s
 
 The Farm 360° page has Farm Details, Sections, Surveys, Images, AI Analysis and Harvests. The Farmer shell adds Overview, My Farms, My Surveys, My Harvests, Notifications and My Profile. Existing survey and Manager screens show farm context and use existing decision and job routes.
 
+## Survey Areas
+
+Supervisors open **Survey Areas** to explore their assigned farms. Managers can open **Land map** from **Supervisors & Areas**. Search by farm, farmer, ID, or locality and filter by farmer, district, or farm status. Select a district or village marker to see its farms, then click a parcel or select a farm in the list to view its details under the map.
+
+A registered GPS coordinate appears as a point. To add a parcel outline, the assigned supervisor selects the farm and chooses **Import GeoJSON boundary**. Supply a Polygon or a single polygon Feature, in longitude–latitude order, with closed rings. Farms without coordinates or an outline remain in the list. Illustrative demo parcels are labeled separately on screen.
+
 ## Migration
 
 1. Back up MongoDB. Register known farmers and farms first. Confirm ownership from an authoritative record.

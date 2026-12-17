@@ -1,0 +1,40 @@
+.land-explorer { background:white; border:1px solid var(--line); border-radius:var(--radius); overflow:hidden; margin-bottom:1rem; }
+.land-filters { display:flex; flex-wrap:wrap; align-items:end; gap:.75rem; padding:1rem; }
+.land-filters label { flex:1 1 8rem; display:grid; gap:.3rem; min-width:0; color:var(--sub); font-size:var(--text-meta); font-weight:600; }
+.land-filters label:first-child { flex:1.5 1 12rem; }
+.land-filters :is(select,input) { width:100%; font-size:var(--text-ui); }
+.land-search { position:relative; }
+.land-search svg { position:absolute; left:.65rem; top:50%; transform:translateY(-50%); color:var(--sub); }
+.land-search input { padding-left:2rem; }
+.land-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(12rem,25%); border-block:1px solid var(--line); }
+.land-map-frame { position:relative; isolation:isolate; min-width:0; }
+.land-map { height:clamp(21rem,53vh,36rem); background:#e5ebe7; font:inherit; }
+.land-map img.leaflet-tile { max-width:none; }
+.land-map .leaflet-control-attribution { font-size:10px; }
+.land-map .leaflet-tooltip { font-family:inherit; font-size:11px; color:var(--ink); }
+.map-fit { position:absolute; top:82px; left:10px; z-index:500; width:34px; height:34px; display:grid; place-items:center; background:white; border:2px solid #0003; border-radius:4px; color:var(--ink); cursor:pointer; }
+.land-pin,.land-group { display:grid; place-items:center; width:100%; height:100%; border-radius:50%; color:white; font-size:.9rem; font-weight:700; background:#135947; border:2px solid white; box-shadow:0 1px 5px #18392f60; }
+.land-pin.selected { outline:3px solid #ffd475; }
+.land-list { min-width:0; display:flex; flex-direction:column; border-left:1px solid var(--line); height:clamp(21rem,53vh,36rem); }
+.land-list h2 { display:flex; align-items:center; justify-content:space-between; margin:0; padding:.9rem; font-size:var(--text-body); border-bottom:1px solid var(--line); }
+.land-list h2 span,.land-caption,.land-list small { color:var(--sub); font-size:var(--text-meta); }
+.land-list-scroll { overflow:auto; }
+.land-list-scroll > p { padding:.75rem; }
+.land-list button { width:100%; display:flex; gap:.55rem; text-align:start; padding:.7rem .85rem; border:0; border-bottom:1px solid var(--line); background:white; color:var(--ink); cursor:pointer; }
+.land-list button:hover,.land-list button[aria-pressed=true] { background:#eff6f3; }
+.land-list button:focus-visible { outline-offset:-3px; }
+.land-list button i { flex:none; width:.55rem; height:.55rem; margin-top:.32rem; border-radius:50%; }
+.land-list button span { display:grid; gap:.15rem; }
+.land-list strong { font-size:var(--text-ui); overflow-wrap:anywhere; }
+.land-caption { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem; padding:.55rem 1rem; }
+.tile-notice { position:absolute; bottom:1.65rem; left:.6rem; padding:.2rem .45rem; background:white; color:var(--sub); font-size:var(--text-meta); z-index:500; }
+.land-region-list,.land-actions { display:flex; flex-wrap:wrap; gap:.6rem; }
+.land-actions { margin-top:1rem; }
+@media (max-width:700px) {
+  .land-layout { grid-template-columns:1fr; }
+  .land-map { height:21rem; }
+  .land-list { height:auto; border-left:0; border-top:1px solid var(--line); }
+  .land-list-scroll { max-height:10rem; }
+  .land-filters { display:grid; grid-template-columns:1fr 1fr; }
+  .land-filters label:first-child { grid-column:1/-1; }
+}
