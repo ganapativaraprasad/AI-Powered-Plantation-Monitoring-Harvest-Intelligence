@@ -120,10 +120,10 @@ def main():
         raise SystemExit("Demo seeding is available in development only.")
     demo_passwords = ()
     if args.custom_passwords:
-        demo_passwords = tuple(getpass(f"Choose the {role} demo password (12+ characters): ")
+        demo_passwords = tuple(getpass(f"Choose the {role} demo password (5+ characters): ")
                                for role in ("supervisor", "manager"))
-        if any(len(value) < 12 for value in demo_passwords) or demo_passwords[0] == demo_passwords[1]:
-            raise SystemExit("Use two different passwords of at least 12 characters.")
+        if any(len(value) < 5 for value in demo_passwords) or demo_passwords[0] == demo_passwords[1]:
+            raise SystemExit("Use two different passwords of at least 5 characters.")
     with connect(settings) as client:
         db = client[settings.database]
         prepare(db)

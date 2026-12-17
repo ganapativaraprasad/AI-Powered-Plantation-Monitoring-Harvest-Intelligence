@@ -81,9 +81,11 @@ class FarmerWorkflowTests(unittest.TestCase):
         self.assertEqual(self.api("GET", f"/farms/{farm_a['_id']}", manager)["farm"]["farmer_id"], first["_id"])
         self.api("POST", "/auth/farmer-invitations/"+first["_id"], peer, 403)
         token = self.api("POST", "/auth/farmer-invitations/"+first["_id"], supervisor, 201)["token"]
-        self.api("POST", "/auth/activate-farmer", expected=204, json={"token": token, "password": secret})
-        self.api("POST", "/auth/activate-farmer", expected=422, json={"token": token, "password": secret})
-        farmer = self.login_as(first["_id"], secret)
+        activation = {"token": token, "password": "12345"}
+        self.api("POST", "/auth/activate-farmer", expected=422, json={**activation, "password": "1234"})
+        self.api("POST", "/auth/activate-farmer", expected=204, json=activation)
+        self.api("POST", "/auth/activate-farmer", expected=422, json=activation)
+        farmer = self.login_as(first["_id"], activation["password"])
         self.assertEqual(self.api("GET", "/auth/me", farmer)["role"], "farmer")
         self.api("GET", "/farmers", farmer, 403)
         self.api("GET", "/farmers/"+second["_id"], farmer, 404)

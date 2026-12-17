@@ -153,7 +153,7 @@ def me(user=Depends(user_required)):
 
 class Activation(BaseModel):
     token: str = Field(min_length=40, max_length=200)
-    password: str = Field(min_length=12, max_length=256)
+    password: str = Field(min_length=5, max_length=256)
 
 
 @router.post("/farmer-invitations/{ident}", status_code=201)
@@ -183,6 +183,8 @@ def invite_farmer(ident: str, request: Request, response: Response, user=Depends
 @router.post("/activate-farmer", status_code=204)
 def activate_farmer(data: Activation, request: Request):
     origin_check(request)
+    if request.app.state.settings.environment != "development" and len(data.password) < 12:
+        raise HTTPException(422, "Use a password with at least 12 characters.")
     db = request.app.state.db
     selector = {"active": False, "role": "farmer", "invitation_hash": digest(data.token),
                 "invitation_expires": {"$gt": now()}}
