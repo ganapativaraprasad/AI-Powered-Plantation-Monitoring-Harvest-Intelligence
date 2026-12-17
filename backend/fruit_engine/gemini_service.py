@@ -51,7 +51,7 @@ def new_client(settings: Settings, endpoint: str | None = None, *, timeout: int 
                                            retry_options=types.HttpRetryOptions(attempts=1)),
         )
     if not settings.api_key or settings.api_key == "your_api_key_here":
-        raise AnalysisError("Set GEMINI_API_KEY in the project .env file.", "auth")
+        raise AnalysisError("Set GEMINI_API_KEY in backend/.env or the server environment.", "auth")
     return genai.Client(
         api_key=settings.api_key, enterprise=False,
         http_options=types.HttpOptions(

@@ -8,13 +8,17 @@ from .database import connect, now, prepare
 from .settings import Settings
 
 
-def seed(db, supervisor_password, manager_password):
+DEMO_PASSWORD = "12345"
+
+
+def seed(db, supervisor_password=DEMO_PASSWORD, manager_password=DEMO_PASSWORD):
     stamp = now()
-    users = [("demo-supervisor", "supervisor@plantation.local", "Ananya Rao", "supervisor", supervisor_password),
-             ("demo-manager", "manager@plantation.local", "Vikram Reddy", "manager", manager_password)]
-    for ident, email, name, role, secret in users:
-        db.users.update_one({"_id": ident}, {"$set": {"name": name, "email": email, "role": role, "active": True,
-                                                        "password_hash": passwords.hash(secret)}}, upsert=True)
+    for role, secret in (("supervisor", supervisor_password), ("manager", manager_password)):
+        ident = f"demo-{role}"
+        db.users.update_one({"_id": ident}, {"$set": {
+            "name": role, "email": f"{role}@plantation.local", "role": role, "active": True,
+            "password_hash": passwords.hash(secret),
+        }}, upsert=True)
         db.sessions.delete_many({"user_id": ident})
     for index, (name, region) in enumerate((("Green Valley", "East Delta"), ("Krishna Estates", "Coastal Division"),
                                             ("Nandana Grove", "West Canal")), 1):
@@ -32,7 +36,7 @@ def seed(db, supervisor_password, manager_password):
         review = {"notes": "Demonstration record. Sample field verification for a single marked bunch.",
                   "candidate_ids": [result_id + ":0"], "proposed_date": planned}
         row = {"area_id": area["_id"], "area_name": area["name"], "section": area["sections"][0],
-               "supervisor_id": "demo-supervisor", "supervisor_name": "Ananya Rao", "manager_id": "demo-manager",
+               "supervisor_id": "demo-supervisor", "supervisor_name": "supervisor", "manager_id": "demo-manager",
                "survey_date": (date.today() - timedelta(days=index)).isoformat(), "state": state, "source": "seeded",
                "notes": "Demonstration survey", "review": review if index > 1 else {}, "created_at": stamp,
                "updated_at": stamp, "images": [], "history": [], "revision": 0}
@@ -52,22 +56,31 @@ def seed(db, supervisor_password, manager_password):
             db.results.update_one({"_id": f"demo-tree-{index}"}, {"$setOnInsert": {"survey_id": ref, "kind": "tree",
                 "analysis_status": "completed", "source": "mock", "image_ids": [], "created_at": stamp,
                 "record": {"total_tree_count": 117 + index * 9, "is_mock": True, "annotated_image_url": None}}}, upsert=True)
+    db.surveys.update_many(
+        {"source": "seeded", "supervisor_id": "demo-supervisor", "supervisor_name": "Ananya Rao"},
+        {"$set": {"supervisor_name": "supervisor"}},
+    )
     db.notifications.update_one({"_id": "demo-notice"}, {"$setOnInsert": {"user_id": "demo-manager",
         "survey_id": "demo-survey-2", "message": "Demo survey ready for review", "read": False, "created_at": stamp}}, upsert=True)
 
 
 def main():
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--custom-passwords", action="store_true", help="Prompt for distinct demo passwords.")
+    args = parser.parse_args()
     settings = Settings()
     if settings.environment != "development":
         raise SystemExit("Demo seeding is available in development only.")
-    secrets = [getpass(f"Choose the {role} demo password (12+ characters): ") for role in ("Supervisor", "Manager")]
-    if any(len(value) < 12 for value in secrets) or secrets[0] == secrets[1]:
-        raise SystemExit("Use two different passwords of at least 12 characters.")
+    demo_passwords = ()
+    if args.custom_passwords:
+        demo_passwords = tuple(getpass(f"Choose the {role} demo password (12+ characters): ")
+                               for role in ("supervisor", "manager"))
+        if any(len(value) < 12 for value in demo_passwords) or demo_passwords[0] == demo_passwords[1]:
+            raise SystemExit("Use two different passwords of at least 12 characters.")
     with connect(settings) as client:
         db = client[settings.database]
         prepare(db)
-        seed(db, *secrets)
+        seed(db, *demo_passwords)
     print("Seeded supervisor@plantation.local and manager@plantation.local.")
 
 

@@ -1,8 +1,8 @@
-"""Compatibility package for existing python -m gemini_tuning commands."""
+"""Command entry points for dataset preparation and managed tuning."""
 from pathlib import Path
 import sys
 
-_engine = Path(__file__).resolve().parents[1] / "backend" / "fruit_engine"
+_engine = Path(__file__).resolve().parents[1] / "fruit_engine"
 __path__ = [str(_engine / "gemini_tuning")]
 if str(_engine) not in sys.path:
     sys.path.insert(0, str(_engine))

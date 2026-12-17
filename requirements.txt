@@ -1,6 +1,0 @@
-streamlit>=1.68,<2
-google-genai>=3.9,<4
-Pillow>=11,<14
-pydantic>=2,<3
-python-dotenv>=1,<2
-httpx2>=2,<3

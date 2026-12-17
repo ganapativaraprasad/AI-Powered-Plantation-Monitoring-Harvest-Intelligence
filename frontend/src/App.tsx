@@ -24,7 +24,7 @@ function SignIn({signed}: {signed:(u:User)=>void}){
   }
   return <main className="login-page"><div className="login-card"><div className="login-head"><Brand/><button type="button" className="button secondary" onClick={()=>{setLanguage(!te);switchLogin(!te)}}>{te?"English":"తెలుగు"}</button></div><h1>{t("Sign in")}</h1><p>{t("Open your plantation workspace.")}</p>
     <form className="form" onSubmit={submit}>
-      <label>{t("Email address")}<input name="email" type="email" required autoComplete="username"/></label>
+      <label>{t("Email or demo username")}<input name="email" type="text" required autoComplete="username" autoCapitalize="none" spellCheck={false}/></label>
       <label>{t("Password")}<input name="password" type="password" required autoComplete="current-password"/></label>
       {error&&<p className="alert" role="alert">{error}</p>}
       <button className="button" disabled={pending}>{pending?t('Signing in…'):t('Continue')} <ArrowRight size={17}/></button>

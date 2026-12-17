@@ -52,7 +52,7 @@ class MockTreeProvider:
 
 class GeminiTreeProvider:
     name = "gemini"
-    missing_key_message = "Set GEMINI_API_KEY in the project .env or the server environment to enable tree counting."
+    missing_key_message = "Set GEMINI_API_KEY in backend/.env or the server environment to enable tree counting."
 
     def __init__(self, api_key: str):
         from backend.tree_count.batch import ScanCheckpoints

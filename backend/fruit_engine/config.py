@@ -9,7 +9,7 @@ from dotenv import dotenv_values
 from research_service import STANDARD
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-ENV_PATH = PROJECT_ROOT / ".env"
+ENV_PATH = PROJECT_ROOT / "backend" / ".env"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 BASE_LEVELS = ("low", "medium", "high")
 MODELS = {
@@ -50,9 +50,10 @@ class Settings:
     @classmethod
     def load(cls) -> "Settings":
         values = dotenv_values(ENV_PATH)
+        legacy_values = dotenv_values(PROJECT_ROOT / ".env")
 
         def setting(name: str, default: str) -> str:
-            return (os.getenv(name) or values.get(name) or default).strip()
+            return (os.getenv(name) or values.get(name) or legacy_values.get(name) or default).strip()
 
         def number(name: str, default: int, lower: int, upper: int) -> int:
             try:
@@ -76,11 +77,11 @@ class Settings:
             rpm=number("GEMINI_RPM", 0, 0, 1000),
             tpm=number("GEMINI_TPM", 250_000, 1_000, 10_000_000),
             rpd=number("GEMINI_RPD", 0, 0, 100_000),
-            reference_directory=Path(setting("PALM_REFERENCE_DIRECTORY", str(cls.reference_directory))),
-            dataset_artifacts=Path(setting("PALM_DATASET_ARTIFACTS", str(cls.dataset_artifacts))),
-            sawit_directory=Path(sawit_dir) if sawit_dir else None,
+            reference_directory=PROJECT_ROOT / setting("PALM_REFERENCE_DIRECTORY", str(cls.reference_directory)),
+            dataset_artifacts=PROJECT_ROOT / setting("PALM_DATASET_ARTIFACTS", str(cls.dataset_artifacts)),
+            sawit_directory=PROJECT_ROOT / sawit_dir if sawit_dir else None,
             allow_sawit_references=setting('PALM_ALLOW_SAWIT_REFERENCES', '').lower() in {'true', '1', 'yes'},
-            tuned_receipt=Path(setting("PALM_TUNED_RECEIPT", str(cls.tuned_receipt))),
+            tuned_receipt=PROJECT_ROOT / setting("PALM_TUNED_RECEIPT", str(cls.tuned_receipt)),
         )
 
     def limits(self, model: str) -> tuple[int, int, int]:

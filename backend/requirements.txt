@@ -1,4 +1,9 @@
--r ../requirements.txt
+streamlit>=1.68,<2
+google-genai>=3.9,<4
+Pillow>=11,<14
+pydantic>=2,<3
+python-dotenv>=1,<2
+httpx2>=2,<3
 fastapi>=0.115,<1
 uvicorn>=0.32,<1
 pymongo>=4.10,<5

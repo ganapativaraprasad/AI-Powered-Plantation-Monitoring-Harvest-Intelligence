@@ -7,17 +7,17 @@ A local Streamlit R&D dashboard for inspecting visible oil palm fruit evidence w
 Use Python 3.11 or later. The existing Palm tree installation already has a virtual environment. For a fresh installation, run:
 
 ```powershell
-Set-Location -LiteralPath 'C:\Users\prasa\OneDrive\Desktop\projects\Palm tree'
+# Start in the repository root.
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
+.\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
+if (-not (Test-Path -LiteralPath backend/.env)) { Copy-Item backend/.env.example backend/.env }
 ```
 
-Set your Gemini Developer API key in the ignored `.env` file on fresh installations. Start the app from PowerShell.
+Set your Gemini Developer API key in the ignored `backend/.env` file on fresh installations. Start the app from PowerShell.
 
 ```powershell
-Set-Location -LiteralPath 'C:\Users\prasa\OneDrive\Desktop\projects\Palm tree'
-.\.venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1
+# Start in the repository root.
+.\.venv\Scripts\python.exe -m streamlit run backend/fruit_engine/app.py --server.address 127.0.0.1
 ```
 
 Open [http://127.0.0.1:8501](http://127.0.0.1:8501).
@@ -38,7 +38,7 @@ The default request model is Gemini 4 Hydrogen (`gemini-4-hydrogen`). The model 
 | `GEMINI_RPM`, `GEMINI_RPD` | Model-specific local defaults unless overridden |
 | `GEMINI_TPM` | 250,000 estimated input tokens per minute |
 
-Environment variables take precedence over `.env`. The backlog runs serially. Limits in the dashboard are editable local guardrails, and usage only covers requests made by the current app process. Estimated input tokens are reconciled with reported prompt tokens when available. Availability and quota remain account-dependent.
+Environment variables take precedence over `backend/.env`. Existing root `.env` values are used as a fallback. The backlog runs serially. Limits in the dashboard are editable local guardrails, and usage only covers requests made by the current app process. Estimated input tokens are reconciled with reported prompt tokens when available. Availability and quota remain account-dependent.
 
 ## Analyze
 
@@ -63,7 +63,7 @@ Runtime prompts are maintained separately in [Fruit assessment](../backend/fruit
 
 V6 adds localized bunch analysis, targeted second-pass close-ups, optional separate verification-model selection, field-specific review and automatic selection of permitted training references. Use **Advanced Gemini settings → Selected region → Analyze only the selected bunch region** if automatic localization cannot confidently separate the subjects. The app records original-image IDs and pixel rectangles in its JSON and exports child bunches as separate CSV rows. See [V6 verification and dataset status](v6_verification.md).
 
-The staged SawitMVC sample uses publisher splits and the label files. To import a local copy of the official flat layout, run `.\.venv\Scripts\python.exe -m gemini_tuning.import_sawitmvc --root 'C:\path\to\extracted\SawitMVC' --out 'prepared\sawitmvc-local'`. It is disabled for API reference and preset evaluation use by default. Set `PALM_SAWIT_DIRECTORY` to the output directory if you import another copy. Set `PALM_ALLOW_SAWIT_REFERENCES=true` only after confirming the licence or rights-holder permission applies. To evaluate other independently labelled data, use **Model Performance → Run an imported dataset evaluation**.
+The staged SawitMVC sample uses publisher splits and the label files. To import a local copy of the official flat layout, run `.\.venv\Scripts\python.exe -m backend.gemini_tuning.import_sawitmvc --root 'C:\path\to\extracted\SawitMVC' --out 'prepared\sawitmvc-local'`. It is disabled for API reference and preset evaluation use by default. Set `PALM_SAWIT_DIRECTORY` to the output directory if you import another copy. Set `PALM_ALLOW_SAWIT_REFERENCES=true` only after confirming the licence or rights-holder permission applies. To evaluate other independently labelled data, use **Model Performance → Run an imported dataset evaluation**.
 
 ## V5 evaluation and harvest timing
 
@@ -96,24 +96,24 @@ The [official Science Data Bank V3 record](https://www.scidb.cn/en/detail?dataSe
 For an extracted dataset with split folders, use the directory directly. `--root` expects one COCO JSON in each split folder (`train`, `validation` or `valid`, and `test`). Keep the dataset license/source record and verify the audit before using labels as ground truth.
 
 ```powershell
-.\.venv\Scripts\python.exe -m gemini_tuning.validate_dataset --root 'C:\path\to\extracted-v3'
-.\.venv\Scripts\python.exe -m gemini_tuning.prepare_dataset --root 'C:\path\to\extracted-v3' --out 'prepared\official-v3-pilot'
+.\.venv\Scripts\python.exe -m backend.gemini_tuning.validate_dataset --root 'C:\path\to\extracted-v3'
+.\.venv\Scripts\python.exe -m backend.gemini_tuning.prepare_dataset --root 'C:\path\to\extracted-v3' --out 'prepared\official-v3-pilot'
 ```
 
 Use the COCO JSON and image directories for each split for layouts that need explicit overrides. The script defaults each image directory to the corresponding JSON directory. Pass `--train-images`, `--validation-images`, or `--test-images` for separate image directories. If source video/tree metadata is supplied, pass `--groups` with a CSV containing `split,file_name,group_id`. This rejects incomplete mappings and overlapping groups. Without provenance, exact image hashing and a local difference-hash comparison reduce leakage, while source-video independence remains unverified. The audit reports original and eligible image and annotation counts separately.
 
 ```powershell
-.\.venv\Scripts\python.exe -m gemini_tuning.validate_dataset --train 'dataset\train\_annotations.coco.json' --validation 'dataset\valid\_annotations.coco.json' --test 'dataset\test\_annotations.coco.json'
-.\.venv\Scripts\python.exe -m gemini_tuning.prepare_dataset --train 'dataset\train\_annotations.coco.json' --validation 'dataset\valid\_annotations.coco.json' --test 'dataset\test\_annotations.coco.json' --out 'prepared\palm-pilot' --gcs-prefix 'gs://YOUR_BUCKET/palm-pilot'
+.\.venv\Scripts\python.exe -m backend.gemini_tuning.validate_dataset --train 'dataset\train\_annotations.coco.json' --validation 'dataset\valid\_annotations.coco.json' --test 'dataset\test\_annotations.coco.json'
+.\.venv\Scripts\python.exe -m backend.gemini_tuning.prepare_dataset --train 'dataset\train\_annotations.coco.json' --validation 'dataset\valid\_annotations.coco.json' --test 'dataset\test\_annotations.coco.json' --out 'prepared\palm-pilot' --gcs-prefix 'gs://YOUR_BUCKET/palm-pilot'
 ```
 
 These commands run locally on CPU. The pilot saves individual expert-annotated crops with source image and box provenance, train/validation JSONL, a test manifest, and a strictly training-split reference manifest. Training targets consist of the original five classes only. The converter does not manufacture disease, health, pest, kernel or harvest labels. Scan the audit for class coverage and inspect the crops before considering paid tuning. This reader expects COCO JSON, so an archive in another format first needs an expert-label-preserving COCO export.
 
-To use the prepared licensed references in Streamlit, set `PALM_REFERENCE_DIRECTORY=prepared/palm-pilot` in `.env` and select examples under **Analyze**. For an independently verified benchmark, preview the request count and then run the holdout comparison with the desired modes:
+To use the prepared licensed references in Streamlit, set `PALM_REFERENCE_DIRECTORY=prepared/palm-pilot` in `backend/.env` and select examples under **Analyze**. For an independently verified benchmark, preview the request count and then run the holdout comparison with the desired modes:
 
 ```powershell
-.\.venv\Scripts\python.exe -m gemini_tuning.evaluate_tuned_model --dataset 'prepared\palm-pilot' --model gemini-3.8-flash --few-shot --per-class 1 --out 'holdout-comparison.json'
-.\.venv\Scripts\python.exe -m gemini_tuning.evaluate_tuned_model --dataset 'prepared\palm-pilot' --model gemini-3.8-flash --few-shot --per-class 1 --out 'holdout-comparison.json' --run-live
+.\.venv\Scripts\python.exe -m backend.gemini_tuning.evaluate_tuned_model --dataset 'prepared\palm-pilot' --model gemini-3.8-flash --few-shot --per-class 1 --out 'holdout-comparison.json'
+.\.venv\Scripts\python.exe -m backend.gemini_tuning.evaluate_tuned_model --dataset 'prepared\palm-pilot' --model gemini-3.8-flash --few-shot --per-class 1 --out 'holdout-comparison.json' --run-live
 ```
 
 ### Google-managed supervised tuning
@@ -130,8 +130,8 @@ gcloud auth application-default set-quota-project YOUR_PROJECT
 gcloud storage rsync --recursive 'prepared/palm-pilot/images/train' 'gs://YOUR_BUCKET/palm-pilot/images/train'
 gcloud storage rsync --recursive 'prepared/palm-pilot/images/validation' 'gs://YOUR_BUCKET/palm-pilot/images/validation'
 gcloud storage cp 'prepared/palm-pilot/train.jsonl' 'prepared/palm-pilot/validation.jsonl' 'gs://YOUR_BUCKET/palm-pilot/'
-.\.venv\Scripts\python.exe -m gemini_tuning.create_tuning_job --project YOUR_PROJECT --location us create --train gs://YOUR_BUCKET/palm-pilot/train.jsonl --validation gs://YOUR_BUCKET/palm-pilot/validation.jsonl
-.\.venv\Scripts\python.exe -m gemini_tuning.create_tuning_job --project YOUR_PROJECT --location us status --job projects/YOUR_PROJECT/locations/us/tuningJobs/JOB_ID --receipt gemini_tuning/tuned_endpoint.json
+.\.venv\Scripts\python.exe -m backend.gemini_tuning.create_tuning_job --project YOUR_PROJECT --location us create --train gs://YOUR_BUCKET/palm-pilot/train.jsonl --validation gs://YOUR_BUCKET/palm-pilot/validation.jsonl
+.\.venv\Scripts\python.exe -m backend.gemini_tuning.create_tuning_job --project YOUR_PROJECT --location us status --job projects/YOUR_PROJECT/locations/us/tuningJobs/JOB_ID --receipt backend/fruit_engine/gemini_tuning/tuned_endpoint.json
 ```
 
 The status command writes an endpoint receipt only after Google returns a successful job. Streamlit offers **Fine-Tuned Gemini** when this receipt exists. Add `--tuned` to the holdout command to include the matching tuned endpoint. The tuned route currently accepts inline media only. Reduce crops, image scale or the view group if its payload exceeds the inline limit. Managed job submission, endpoint deployment and live endpoint compatibility still require approved cloud access.
@@ -145,7 +145,7 @@ The supplied `preprocessed-ffb/yolov8` folder uses normalized text box coordinat
 To import the same source into a fresh destination:
 
 ```powershell
-.\.venv\Scripts\python.exe -m gemini_tuning.import_yolo 'C:\Users\prasa\Downloads\preprocessed-ffb\yolov8' --out 'prepared\local-ffb-pilot'
+.\.venv\Scripts\python.exe -m backend.gemini_tuning.import_yolo 'C:\Users\prasa\Downloads\preprocessed-ffb\yolov8' --out 'prepared\local-ffb-pilot'
 ```
 
 Set `PALM_DATASET_ARTIFACTS` for a different output directory. If trusted source-video metadata is available, add `--groups` with the documented split, filename, and group columns. The local pilot creates crops and manifests. An explicitly selected GCS destination via `--gcs-prefix` also writes Gemini JSONL. Dataset verification and permission to share the export are separate from formatting it. Managed training still requires an approved Cloud project and job submission.
