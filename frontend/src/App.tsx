@@ -1,12 +1,25 @@
 import { t, setLanguage, isTelugu } from './language'
-import { useEffect, useLayoutEffect, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useState, type FormEvent } from 'react'
 import { ArrowRight, BarChart3, Bell, ChevronDown, CircleHelp, ClipboardCheck, ClipboardList, FileText, LayoutGrid, Leaf, LogOut, MapPin, Menu, Search, Send, Sprout, Upload, UserRound, X } from 'lucide-react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, login, logout, refreshSession, errorMessage, type User } from './api'
 import { Areas, Dashboard, NewSurvey, SurveyList } from './Dashboard'
 import { SurveyPage } from './Survey'
-import { Empty, Header, Panel, Pending, prettyDate, useData } from './shared'
+import { Empty, Header, Panel, Pending, label, prettyDate, useData } from './shared'
 import type { Notice } from './types'
+
+const registry = () => import('./farmers/Directory')
+const farmPages = () => import('./farmers/FarmPage')
+const Farmers = lazy(() => registry().then(module => ({default:module.Farmers})))
+const FarmerForm = lazy(() => registry().then(module => ({default:module.FarmerForm})))
+const FarmerProfile = lazy(() => registry().then(module => ({default:module.FarmerProfile})))
+const FarmForm = lazy(() => registry().then(module => ({default:module.FarmForm})))
+const FarmList = lazy(() => registry().then(module => ({default:module.FarmList})))
+const FarmerHome = lazy(() => farmPages().then(module => ({default:module.FarmerHome})))
+const FarmPage = lazy(() => farmPages().then(module => ({default:module.FarmPage})))
+const FarmSurveyForm = lazy(() => farmPages().then(module => ({default:module.FarmSurveyForm})))
+const FarmSurveys = lazy(() => farmPages().then(module => ({default:module.FarmSurveys})))
+const Harvests = lazy(() => import('./farmers/Harvests').then(module => ({default:module.Harvests})))
 
 function Brand(){return <div className="brand"><span className="brand-icon"><Leaf size={25}/></span><strong>{t("Plantation Intelligence")}</strong></div>}
 
@@ -23,7 +36,7 @@ function SignIn({signed}: {signed:(u:User)=>void}){
   }
   return <main className="login-page"><div className="login-card"><div className="login-head"><Brand/><button type="button" className="button secondary" onClick={()=>{setLanguage(!te);switchLogin(!te)}}>{te?"English":"తెలుగు"}</button></div><h1>{t("Sign in")}</h1><p>{t("Open your plantation workspace.")}</p>
     <form className="form" onSubmit={submit}>
-      <label>{t("Email or demo username")}<input name="email" type="text" required autoComplete="username" autoCapitalize="none" spellCheck={false}/></label>
+      <label>{t("Email, Farmer ID or demo username")}<input name="email" type="text" required autoComplete="username" autoCapitalize="none" spellCheck={false}/></label>
       <label>{t("Password")}<input name="password" type="password" required autoComplete="current-password"/></label>
       {error&&<p className="alert" role="alert">{error}</p>}
       <button className="button" disabled={pending}>{pending?t('Signing in…'):t('Continue')} <ArrowRight size={17}/></button>
@@ -47,7 +60,7 @@ function Notifications(){
       {error||!data?<Pending error={error} retry={reload}/>:data.length?<div className="work-list">
         {data.map(notice=><div className="notice-row" key={notice._id}>
           <span className="work-icon"><Bell size={17}/></span>
-          <div><Link to={'/surveys/'+notice.survey_id}>{notice.message}</Link><small>{prettyDate(notice.created_at)}</small></div>
+          <div><Link to={'/surveys/'+notice.survey_id}>{notice.status?notice.subject+' · '+label(notice.status):notice.message}</Link><small>{prettyDate(notice.created_at)}</small></div>
           {!notice.read&&<button className="text-button" disabled={Boolean(updating)} onClick={()=>void markRead(notice)}>{t("Mark read")}</button>}
         </div>)}
       </div>:<Empty>{t("No notifications yet.")}</Empty>}
@@ -57,6 +70,7 @@ function Notifications(){
 
 function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
   const manager=user.role==='manager'
+  const farmer=user.role==='farmer'
   const [telugu,setTelugu]=useState(()=>localStorage.getItem('plantation-language')==='te'),[drawer,setDrawer]=useState(false),[error,setError]=useState('')
   const location=useLocation()
   const navigate=useNavigate()
@@ -65,17 +79,20 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
   useEffect(()=>{setDrawer(false);setMenu(null)},[location.pathname,location.search])
   function chooseLanguage(te:boolean){setLanguage(te);setTelugu(te)}
   const notices=useData<Notice[]>('/notifications',20000)
-  const nav=manager?[
-    ['Overview','అవలోకనం','/',LayoutGrid],['Supervisors & Areas','పర్యవేక్షకులు, ప్రాంతాలు','/areas',MapPin],
+  const nav=farmer?[
+    ['Overview','అవలోకనం','/',LayoutGrid],['My Farms','నా తోటలు','/my-farms',MapPin],['My Surveys','నా సర్వేలు','/my-surveys',ClipboardList],
+    ['My Harvests','నా కోతలు','/my-harvests',Sprout],['Notifications','సూచనలు','/notifications',Bell],['My Profile','నా ప్రొఫైల్','/my-profile',UserRound],
+  ] as const:manager?[
+    ['Overview','అవలోకనం','/',LayoutGrid],['Farmers','రైతులు','/farmers',UserRound],['Supervisors & Areas','పర్యవేక్షకులు, ప్రాంతాలు','/areas',MapPin],
     ['Survey Reviews','సర్వే సమీక్షలు','/reviews',ClipboardList],['Harvest Decisions','కోత నిర్ణయాలు','/decisions',ClipboardCheck],
     ['Approved Plans','ఆమోదించిన ప్రణాళికలు','/plans',Sprout],
   ] as const:[
-    ['Overview','అవలోకనం','/',LayoutGrid],['Survey Areas','సర్వే ప్రాంతాలు','/areas',MapPin],
+    ['Overview','అవలోకనం','/',LayoutGrid],['Farmers','రైతులు','/farmers',UserRound],['Survey Areas','సర్వే ప్రాంతాలు','/areas',MapPin],
     ['Upload Images','చిత్రాలను అప్‌లోడ్ చేయండి','/uploads',Upload],
     ['AI Results','AI ఫలితాలు','/results',BarChart3],['Review & Send','సమీక్షించి పంపండి','/review-send',Send],
   ] as const
   const match=location.pathname.match(/^[/]surveys[/][^/]+(?:[/]([^/]+))?$/)
-  const detailNav=match && (manager ? (match[1]==='decision'?'/decisions':'/reviews')
+  const detailNav=match && (farmer?'/my-surveys':manager ? (match[1]==='decision'?'/decisions':'/reviews')
     : (match[1]==='upload'?'/uploads':match[1]==='review'?'/review-send':'/results'))
   return <div className="app-shell">
     <a className="skip" href="#content">{t("Skip to content")}</a>
@@ -84,14 +101,14 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
       <form className="top-search" role="search" onSubmit={event=>{
         event.preventDefault()
         const query=String(new FormData(event.currentTarget).get('q')||'').trim()
-        navigate('/history'+(query?'?q='+encodeURIComponent(query):''))
+        navigate((farmer?'/my-surveys':'/history')+(query?'?q='+encodeURIComponent(query):''))
       }}><Search size={15}/><input type="search" aria-label={t("Search surveys")} name="q" maxLength={100} placeholder={t("Search")}/></form>
       <div className="top-actions" onKeyDown={event=>{if(event.key==='Escape')setMenu(null)}}>
         <Link className="icon-button notice-trigger" to="/notifications" aria-label={t("Notifications")}><Bell size={17}/>{notices.data?.some(n=>!n.read)&&<i/>}</Link>
-        <div className="top-menu"><button type="button" className="icon-button" title={t("Help")} aria-label={t("Help")} aria-expanded={menu==='help'} onClick={()=>setMenu(menu==='help'?null:'help')}><CircleHelp size={17}/></button>
-          {menu==='help'&&<div className="top-popover"><Link to="/history">{t("Reports")}</Link></div>}</div>
+        {!farmer&&<div className="top-menu"><button type="button" className="icon-button" title={t("Help")} aria-label={t("Help")} aria-expanded={menu==='help'} onClick={()=>setMenu(menu==='help'?null:'help')}><CircleHelp size={17}/></button>
+          {menu==='help'&&<div className="top-popover"><Link to="/history">{t("Reports")}</Link></div>}</div>}
         <div className="language-options" aria-label={t("Navigation language")}><button className="language" aria-pressed={!telugu} onClick={()=>chooseLanguage(false)}>English</button><button className="language" aria-pressed={telugu} onClick={()=>chooseLanguage(true)}>తెలుగు</button></div>
-        <div className="top-menu"><button type="button" className="role-button" aria-label={t("Account")} aria-expanded={menu==='account'} onClick={()=>setMenu(menu==='account'?null:'account')}><UserRound size={15}/><span>{manager?t('Manager'):t('Supervisor')}</span><ChevronDown size={13}/></button>
+        <div className="top-menu"><button type="button" className="role-button" aria-label={t("Account")} aria-expanded={menu==='account'} onClick={()=>setMenu(menu==='account'?null:'account')}><UserRound size={15}/><span>{farmer?t('Farmer'):manager?t('Manager'):t('Supervisor')}</span><ChevronDown size={13}/></button>
           {menu==='account'&&<div className="top-popover"><strong>{user.name}</strong><button onClick={()=>{void signout().catch(err=>setError(errorMessage(err)))}}><LogOut size={15}/>{t("Sign out")}</button></div>}</div>
       </div>
     </header>
@@ -100,32 +117,64 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
       <button className="icon-button side-close" aria-label={t("Close navigation")} onClick={()=>setDrawer(false)}><X size={20}/></button>
       <nav aria-label={t("Main navigation")}>
         <small className="nav-caption">{t("Field work")}</small>{nav.map(([word,translation,to,Icon])=><NavLink end={to==='/'} to={to} key={to} className={({isActive})=>isActive||detailNav===to?'active':undefined} aria-current={detailNav===to?'page':undefined}><Icon size={16}/>{telugu?translation:word}</NavLink>)}
-        <small className="nav-caption">{t("Records")}</small><NavLink to="/history"><FileText size={16}/>{telugu?'నివేదికలు':t('Reports')}</NavLink>
+        {!farmer&&<><small className="nav-caption">{t("Records")}</small><NavLink to="/history"><FileText size={16}/>{telugu?'నివేదికలు':t('Reports')}</NavLink></>}
       </nav>
     </aside>
     <div className="workspace">
       <main id="content" className="content">
         {error&&<p className="alert" role="alert">{error}</p>}
-        <Routes>
-          <Route index element={<Dashboard user={user} telugu={telugu}/>}/>
-          <Route path="/areas" element={manager?<Areas/>:<NewSurvey/>}/>
-          {!manager&&<Route path="/areas/new" element={<NewSurvey/>}/>}
-          {!manager&&<Route path="/uploads" element={<SurveyList kind="uploads"/>}/>}
-          {!manager&&<Route path="/results" element={<SurveyList kind="results"/>}/>}
-          {!manager&&<Route path="/review-send" element={<SurveyList kind="review-send"/>}/>}
+        <Suspense fallback={<Pending/>}><Routes>
+          <Route index element={farmer?<FarmerHome/>:<Dashboard user={user} telugu={telugu}/>}/>
+          {!farmer&&<Route path="/farmers" element={<Farmers user={user}/>}/>}
+          {!farmer&&<Route path="/farmers/:farmerId/:tab?" element={<FarmerProfile user={user}/>}/>}
+          {user.role==='supervisor'&&<Route path="/farmers/new" element={<FarmerForm user={user}/>}/>}
+          {user.role==='supervisor'&&<Route path="/farmers/:farmerId/new-farm" element={<FarmForm/>}/>}
+          <Route path="/farms/:farmId/:tab?" element={<FarmPage user={user}/>}/>
+          {!manager&&<Route path="/farms/:farmId/new-survey" element={<FarmSurveyForm user={user}/>}/>}
+          {!manager&&<Route path="/farm-surveys/new" element={<FarmSurveyForm user={user}/>}/>}
+          {farmer&&<Route path="/my-farms" element={<FarmList user={user} farmerId={user._id}/>}/>}
+          {farmer&&<Route path="/my-surveys" element={<FarmSurveys user={user}/>}/>}
+          {farmer&&<Route path="/my-harvests" element={<><Header title="My Harvests"/><Harvests user={user} farmerId={user._id}/></>}/>}
+          {farmer&&<Route path="/my-profile/:tab?" element={<FarmerProfile user={user}/>}/>}
+          {!farmer&&<Route path="/areas" element={manager?<Areas/>:<NewSurvey/>}/>}
+          {!farmer&&!manager&&<Route path="/areas/new" element={<NewSurvey/>}/>}
+          {!farmer&&!manager&&<Route path="/uploads" element={<SurveyList kind="uploads"/>}/>}
+          {!farmer&&!manager&&<Route path="/results" element={<SurveyList kind="results"/>}/>}
+          {!farmer&&!manager&&<Route path="/review-send" element={<SurveyList kind="review-send"/>}/>}
           {manager&&<Route path="/reviews" element={<SurveyList kind="reviews"/>}/>}
           {manager&&<Route path="/decisions" element={<SurveyList kind="decisions"/>}/>}
           {manager&&<Route path="/plans" element={<SurveyList kind="plans"/>}/>}
-          <Route path="/history" element={<SurveyList kind="reports"/>}/>
+          {!farmer&&<Route path="/history" element={<SurveyList kind="reports"/>}/>}
           <Route path="/surveys/:id/:step?" element={<SurveyPage user={user}/>}/>
           <Route path="/notifications" element={<Notifications/>}/>
           <Route path="*" element={<Navigate to="/" replace/>}/>
-        </Routes>
+        </Routes></Suspense>
       </main>
     </div>
   </div>
 }
+function ActivateFarmer({secret,close}:{secret:string;close:()=>void}) {
+  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[ready,setReady]=useState(false)
+  async function activate(e:FormEvent<HTMLFormElement>) {
+    e.preventDefault();setError('')
+    const fields=new FormData(e.currentTarget), password=fields.get('password')
+    if(password!==fields.get('confirm')){setError(t('The passwords must match.'));return}
+    setBusy(true)
+    try{await api.post('/auth/activate-farmer',{token:secret,password});setReady(true)}
+    catch(err){setError(errorMessage(err))}finally{setBusy(false)}
+  }
+  return <main className="login-page"><div className="login-card"><Brand/><h1>{t('Activate Farmer Account')}</h1>
+    {ready?<><p>{t('Account activated. Sign in with your email or Farmer ID.')}</p><button className="button" onClick={close}>{t('Sign in')}</button></>:
+    <form className="form" onSubmit={e=>void activate(e)}>
+      <label>{t('New Password')}<input name="password" type="password" minLength={12} maxLength={256} autoComplete="new-password" required/></label>
+      <label>{t('Confirm Password')}<input name="confirm" type="password" minLength={12} maxLength={256} autoComplete="new-password" required/></label>
+      {error&&<p className="alert" role="alert">{error}</p>}<button className="button" disabled={busy}>{t('Activate')}</button>
+    </form>}</div></main>
+}
 export function App(){
+  const location=useLocation()
+  const navigate=useNavigate()
+  const [activation,setActivation]=useState(()=>location.hash.startsWith('#/activate-farmer?')?new URLSearchParams(location.hash.split('?')[1]).get('token'):null)
   const [user,setUser]=useState<User|null|undefined>(undefined)
   useEffect(()=>{
     let alive=true
@@ -134,7 +183,8 @@ export function App(){
     window.addEventListener('plantation:expired',expired)
     return()=>{alive=false;window.removeEventListener('plantation:expired',expired)}
   },[])
+  if(activation)return <ActivateFarmer secret={activation} close={()=>{setActivation(null);navigate('/',{replace:true})}}/>
   if(user===undefined)return <Pending/>
-  if(!user)return <SignIn signed={setUser}/>
+  if(!user)return <SignIn signed={next=>{if(next.language)setLanguage(next.language==='te');setUser(next)}}/>
   return <Shell user={user} signout={async()=>{await logout();setUser(null)}}/>
 }

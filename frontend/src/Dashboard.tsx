@@ -1,3 +1,4 @@
+import { ValueHelp } from './farmers/tables'
 import { t } from './language'
 import { isAxiosError } from 'axios'
 import { useState, type FormEvent } from 'react'
@@ -169,7 +170,7 @@ export function NewSurvey() {
     try { const {data: survey}=await api.post<Survey>('/surveys',{area_id:selected,section,survey_date:form.get('survey_date'),notes:form.get('notes')});navigate('/surveys/'+survey._id+'/upload') }
     catch(err){setMsg(errorMessage(err))}finally{setBusy(false)}
   }
-  return <><Header title={t("Survey Area Selection")} intro={t("Choose the area, section and date for your survey.")} action={<Link to="/uploads" className="button secondary">{t("Resume a survey")}</Link>}/>
+  return <><div className="actions registry-toolbar"><LinkButton to="/farm-surveys/new">{t("Create farm survey")}</LinkButton></div><Header title={t("Survey Area Selection")} intro={t("Choose the area, section and date for your survey.")} action={<Link to="/uploads" className="button secondary">{t("Resume a survey")}</Link>}/>
     {!data?<Panel title={t("Survey Details")}><Pending error={error} retry={reload}/></Panel>:!data.length?<Panel title={t("Survey Details")}><Empty>{t("No survey areas have been assigned to you.")}</Empty></Panel>:<>
     <Panel title={t("Survey Details")}><form className="form selection-form" onSubmit={submit}>
       <label>{t("Area")}<select aria-label={t("Area")} required value={selected} onChange={e=>{setSelected(e.target.value);setSection('')}}><option value="">{t("Select an assigned area")}</option>{data.map(a=><option key={a._id} value={a._id}>{a.region} / {a.farm}</option>)}</select></label>
@@ -203,16 +204,19 @@ export function SurveyList({kind}: {kind: Queue}) {
   const supervisor=params.get('supervisor')||''
   const closed=['reviews','decisions','plans'].includes(kind)
   const editable=kind==='uploads'||kind==='review-send'
-  const state=params.get('state')||(editable?'draft':'')
+  const state=params.get('state')||(kind==='review-send'?'reviewable':editable?'draft':'')
   const pageParam=Number(params.get('page'))
   const page=Number.isSafeInteger(pageParam)&&pageParam>=0?pageParam:0
   const status=kind==='plans'?'approved':closed?'submitted':state
+  const farmer=params.get('farmer_id')||'', farm=params.get('farm_id')||''
   const {data: areas,error: areasError,reload: reloadAreas}=useData<Area[]>('/areas')
   const search=new URLSearchParams({limit:'25',offset:String(page*25)})
   if(status)search.set('state',status)
   if(area)search.set('area',area)
   if(query)search.set('q',query)
   if(supervisor)search.set('supervisor',supervisor)
+  if(farmer)search.set('farmer_id',farmer)
+  if(farm)search.set('farm_id',farm)
   const {data,error,reload}=useData<SurveyPageData>('/surveys?'+search)
   const plans=kind==='plans'
   const copy=queueCopy[kind]
@@ -231,13 +235,17 @@ export function SurveyList({kind}: {kind: Queue}) {
     <Panel title={t("Filters")}>
       {(areasError)&&<Pending error={areasError} retry={reloadAreas}/>}
       <div className="filters queue-filters">
+        <ValueHelp label="Farmer" kind="farmer" value={farmer?{_id:farmer,name:params.get('farmer_name')||undefined}:null}
+          onChange={row=>{const next=new URLSearchParams(params);['farmer_id','farmer_name','farm_id','farm_name','page'].forEach(k=>next.delete(k));if(row){next.set('farmer_id',row._id);next.set('farmer_name',row.name||'')}setParams(next)}}/>
+        <ValueHelp label="Farm" kind="farm" disabled={!farmer} context={{farmer_id:farmer}} value={farm?{_id:farm,name:params.get('farm_name')||undefined}:null}
+          onChange={row=>{const next=new URLSearchParams(params);['farm_id','farm_name','page'].forEach(k=>next.delete(k));if(row){next.set('farm_id',row._id);next.set('farm_name',row.name||'')}setParams(next)}}/>
         {closed&&<label>{t("Supervisor")}<select value={supervisor} onChange={e=>{
           const next=new URLSearchParams(params)
           if(e.target.value)next.set('supervisor',e.target.value);else next.delete('supervisor')
           next.delete('area');next.delete('page');setParams(next)
         }}><option value="">{t("All supervisors")}</option>{supervisors.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>}
         <label>{t("Area")}<select value={area} onChange={e=>filter('area',e.target.value)}><option value="">{t("All areas")}</option>{scopedAreas?.map(item=><option key={item._id} value={item._id}>{item.name}</option>)}</select></label>
-        {!closed&&<label>{t("Status")}<select value={state} onChange={e=>filter('state',e.target.value)}>{!editable&&<option value="">{t("All statuses")}</option>}{(editable?['draft','recheck']:['draft','submitted','recheck','approved','rejected']).map(value=><option key={value} value={value}>{label(value)}</option>)}</select></label>}
+        {!closed&&<label>{t("Status")}<select value={state} onChange={e=>filter('state',e.target.value)}>{!editable&&<option value="">{t("All statuses")}</option>}{(editable?['reviewable','draft','recheck','supervisor_review']:['draft','supervisor_review','submitted','recheck','approved','rejected']).map(value=><option key={value} value={value}>{label(value)}</option>)}</select></label>}
         {kind==='reports'&&<form className="report-search" key={query} onSubmit={e=>{e.preventDefault();filter('q',String(new FormData(e.currentTarget).get('q')||'').trim())}}>
           <label>{t("Find survey")}<input type="search" name="q" defaultValue={query} maxLength={100} placeholder={t("Area, section or supervisor")}/></label><button className="button secondary">{t("Search")}</button>
         </form>}
