@@ -26,6 +26,7 @@ def main():
     parser.add_argument("--screenshot-dir", type=Path, required=True)
     parser.add_argument("--api-port", type=int, default=8000)
     parser.add_argument("--frontend-url", default="http://127.0.0.1:5173")
+    parser.add_argument("--browser-channel", default="chromium")
     args = parser.parse_args()
     args.screenshot_dir.mkdir(parents=True, exist_ok=True)
     settings = Settings()
@@ -48,7 +49,7 @@ def main():
             raise RuntimeError(f"Browser test API did not start on port {args.api_port}.")
         seed(app.state.db, passwords["supervisor"], passwords["manager"])
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel="msedge", headless=True)
+            browser = playwright.chromium.launch(channel=args.browser_channel, headless=True)
             root = args.frontend_url
             page = browser.new_page(viewport={"width": 840, "height": 632})
             errors = []
@@ -56,7 +57,7 @@ def main():
 
             def sign_in(tab, role):
                 tab.goto(root, wait_until="domcontentloaded")
-                tab.get_by_label("Email or demo username").fill(role)
+                tab.locator("input[name=email]").fill(role)
                 tab.get_by_label("Password").fill(passwords[role])
                 tab.get_by_role("button", name="Continue").click()
                 expect(tab.get_by_role("heading", name=role.title()+" Overview", exact=False)).to_be_visible(timeout=12000)

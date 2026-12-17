@@ -20,3 +20,28 @@ Base path is `/api/v1`. [Live OpenAPI](http://127.0.0.1:8000/docs) provides the 
 | PUT /fruit/evaluation/{id} | Independently verified manager label and source |
 | GET /fruit/evaluation/metrics | Accuracy, coverage, class metrics and observed timing pairs |
 | GET /notifications, PATCH /notifications/{id} | List and acknowledge notices |
+
+## Farmer and farm APIs
+
+All routes use `/api/v1` and the existing role and session rules.
+
+| Endpoint | Contract |
+| --- | --- |
+| GET, POST /farmers | Organization directory and summary, or Supervisor registration |
+| GET /farmers/me, /farmers/{id} | Farmer 360° and summary, including latest verified count and recent analysis |
+| GET, POST /farmers/{id}/photo | Scoped profile photograph, or first upload by the registering Supervisor |
+| POST /auth/farmer-invitations/{id} | Registering Supervisor generates an expiring single-use activation token |
+| POST /auth/activate-farmer | Farmer exchanges the token for account activation with their chosen password |
+| GET, POST /farmers/{id}/farms | Paginated farm list or Supervisor farm registration with optional sections |
+| GET /farms/{id} | Farm header, registration details and latest survey, count and harvest |
+| GET /farms/{id}/{sections,surveys,images,results,jobs} | Farm-scoped records and analysis history |
+| GET /value-help/{kind} | Filtered, paginated lookup and partial suggestions for farmers, farms, sections, surveys, harvests, locations and staff |
+| GET /farmers/{id}/harvests | Filterable harvest history with independent cycle metrics. Pass `farm_id` for farm history |
+| GET /farms/{id}/harvests/{id} | Scoped harvest detail |
+| POST /farms/{id}/harvests | Manager records a historical harvest with a source reference |
+| PUT /farms/{id}/harvests/{id} | Manager updates a historical entry. The change is audited |
+| GET, POST /surveys | Staff can filter by `farmer_id` and `farm_id`. Farm survey creation uses validated `farm_id` and optional `section_id` |
+| POST /surveys/{id}/decision | Adds Farmer `submit_evidence` and Supervisor `return_evidence`. A new farm harvest completed by the Manager requires an actual date and quantity |
+| PUT /tree-count/results/{id}/verification | Supervisor records a verified count and field note without changing model output |
+
+Registry tables accept `offset`, `limit`, `sort` and `direction` where the data has sortable columns. The Value Help endpoint accepts a partial `q` and the applicable parent identifier. Access to images, annotations, jobs and result IDs is checked against their parent survey.

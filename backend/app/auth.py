@@ -10,7 +10,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
+from pymongo.errors import DuplicateKeyError
+
 from .database import now
+from .ownership import farmer_record, staff
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 passwords = PasswordHasher()
@@ -25,7 +28,13 @@ class Login(BaseModel):
 
 
 def public(user):
-    return {key: user[key] for key in ("_id", "email", "name", "role")}
+    return {key: user[key] for key in ("_id", "email", "name", "role", "language") if key in user}
+
+
+def active_account(db, user):
+    return bool(user and (user["role"] != "farmer" or db.farmers.find_one({
+        "_id": user["_id"], "user_id": user["_id"], "organization_id": user["organization_id"], "status": "active",
+    }, {"_id": 1})))
 
 
 def failure():
@@ -62,7 +71,7 @@ def user_required(request: Request, credential: HTTPAuthorizationCredentials | N
     if not db.sessions.find_one({"_id": claims["sid"], "user_id": claims["sub"], "expires": {"$gt": now()}}):
         raise failure()
     user = db.users.find_one({"_id": claims["sub"], "active": True})
-    if not user:
+    if not active_account(db, user):
         raise failure()
     return user
 
@@ -93,12 +102,12 @@ def login(data: Login, request: Request, response: Response):
     origin_check(request)
     db = request.app.state.db
     settings = request.app.state.settings
-    user = db.users.find_one({"email": data.email.strip().lower(), "active": True})
+    user = db.users.find_one({"active": True, "$or": [{"email": data.email.strip().lower()}, {"_id": data.email.strip().upper(), "role": "farmer"}]})
     try:
         passwords.verify(user["password_hash"] if user else dummy, data.password)
     except VerificationError:
         raise HTTPException(401, "Email or password is incorrect.") from None
-    if not user:
+    if not active_account(db, user):
         raise HTTPException(401, "Email or password is incorrect.")
     nonce = token_urlsafe(32)
     session = {"_id": uuid4().hex, "user_id": user["_id"], "refresh_hash": digest(nonce),
@@ -120,7 +129,7 @@ def refresh(request: Request, response: Response):
                                   {"$set": {"refresh_hash": digest(nonce)}}).modified_count:
         raise failure()
     user = db.users.find_one({"_id": record["user_id"], "active": True})
-    if not user:
+    if not active_account(db, user):
         raise failure()
     return issue(request, response, user, record, nonce)
 
@@ -140,3 +149,51 @@ def logout(request: Request, response: Response):
 @router.get("/me")
 def me(user=Depends(user_required)):
     return public(user)
+
+
+class Activation(BaseModel):
+    token: str = Field(min_length=40, max_length=200)
+    password: str = Field(min_length=12, max_length=256)
+
+
+@router.post("/farmer-invitations/{ident}", status_code=201)
+def invite_farmer(ident: str, request: Request, response: Response, user=Depends(user_required)):
+    staff(user, "supervisor")
+    db = request.app.state.db
+    row = farmer_record(db, ident, user)
+    if row["status"] != "active" or row["registered_by"] != user["_id"]:
+        raise HTTPException(403, "The registering supervisor can invite an active farmer.")
+    secret = token_urlsafe(32)
+    stamp = now()
+    expires = stamp + timedelta(hours=24)
+    email = row["email"] or ident.lower() + "@farmer.invalid"
+    try:
+        db.users.update_one({"_id": ident, "active": False}, {
+            "$setOnInsert": {"name": row["name"], "email": email, "role": "farmer", "active": False,
+                             "organization_id": row["organization_id"], "language": row["language"]},
+            "$set": {"invitation_hash": digest(secret), "invitation_expires": expires},
+        }, upsert=True)
+    except DuplicateKeyError:
+        raise HTTPException(409, "This login is already active or its email is in use.") from None
+    db.farmers.update_one({"_id": ident}, {"$push": {"history": {"action": "invite", "at": stamp, "user_id": user["_id"]}}})
+    response.headers["Cache-Control"] = "no-store"
+    return {"token": secret, "expires_at": expires}
+
+
+@router.post("/activate-farmer", status_code=204)
+def activate_farmer(data: Activation, request: Request):
+    origin_check(request)
+    db = request.app.state.db
+    selector = {"active": False, "role": "farmer", "invitation_hash": digest(data.token),
+                "invitation_expires": {"$gt": now()}}
+    user = db.users.find_one(selector)
+    if not user or not db.farmers.find_one({"_id": user["_id"], "status": "active",
+                                          "organization_id": user["organization_id"]}):
+        raise HTTPException(422, "This activation link has expired or already been used.")
+    if not db.users.update_one({**selector, "_id": user["_id"]}, {"$set": {
+        "active": True, "password_hash": passwords.hash(data.password),
+    }, "$unset": {"invitation_hash": "", "invitation_expires": ""}}).modified_count:
+        raise HTTPException(422, "This activation link has expired or already been used.")
+    db.farmers.update_one({"_id": user["_id"]}, {"$push": {"history": {
+        "action": "activate", "at": now(), "user_id": user["_id"],
+    }}})

@@ -1,0 +1,489 @@
+"""Organization farmer directory and farm registration."""
+import io
+from datetime import date
+from re import escape, fullmatch
+from typing import Literal
+from uuid import uuid4
+
+from bson import ObjectId
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi.responses import Response
+from PIL import Image
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pymongo.errors import DuplicateKeyError
+
+from .auth import user_required
+from .database import now
+from .harvests import harvest_metrics, history_rows, local_today
+from .ownership import farmer_record, farmer_scope, farm_record, organization, organization_scope, staff
+
+router = APIRouter(tags=["Farmer registry"])
+LOCATIONS = ("state", "district", "mandal", "village")
+PROJECTION = {"history": 0, "mobile_key": 0}
+ACRES_PER_HECTARE = 2.4710538147
+
+
+class Location(BaseModel):
+    state: str = Field(min_length=1, max_length=100)
+    district: str = Field(min_length=1, max_length=100)
+    mandal: str = Field(min_length=1, max_length=100)
+    village: str = Field(min_length=1, max_length=100)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def clean(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class FarmerInput(Location):
+    name: str = Field(min_length=1, max_length=150)
+    mobile: str = Field(min_length=10, max_length=24)
+    email: str = Field("", max_length=254)
+    language: Literal["en", "te"] = "en"
+    address: str = Field("", max_length=1000)
+    postal_code: str = Field("", max_length=20)
+    status: Literal["active", "inactive"] = "active"
+
+    @field_validator("mobile")
+    @classmethod
+    def mobile_format(cls, value):
+        if not fullmatch(r"\+?[0-9 ()-]+", value) or not 10 <= sum(ch.isdigit() for ch in value) <= 15:
+            raise ValueError("Enter a valid mobile number.")
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def email_format(cls, value):
+        if value and not fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
+            raise ValueError("Enter a valid email address.")
+        return value.lower()
+
+
+class SectionInput(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    area: float | None = Field(None, gt=0, le=1e9, allow_inf_nan=False)
+    status: Literal["active", "inactive"] = "active"
+
+
+class FarmInput(Location):
+    name: str = Field(min_length=1, max_length=150)
+    land_area: float = Field(gt=0, le=1e9, allow_inf_nan=False)
+    land_unit: Literal["acres", "hectares"]
+    crop_type: str = Field(min_length=1, max_length=100)
+    plantation_type: Literal["oil_palm", "mixed"]
+    planted: str = Field("", max_length=10)
+    estimated_count: int | None = Field(None, ge=0)
+    latitude: float | None = Field(None, ge=-90, le=90)
+    longitude: float | None = Field(None, ge=-180, le=180)
+    description: str = Field("", max_length=2000)
+    status: Literal["active", "inactive"] = "active"
+    manager_id: str | None = None
+    sections: list[SectionInput] = Field(default_factory=list, max_length=50)
+
+    @field_validator("planted")
+    @classmethod
+    def planting_date(cls, value):
+        if value:
+            date(int(value), 1, 1) if len(value) == 4 else date.fromisoformat(value)
+        return value
+
+
+class FarmerRecord(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    ident: str = Field(alias="_id")
+    organization_id: str
+    name: str
+    mobile: str
+    status: Literal["active", "inactive"]
+
+
+class FarmRecord(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    ident: str = Field(alias="_id")
+    organization_id: str
+    farmer_id: str
+    name: str
+    status: Literal["active", "inactive"]
+    land_area: float
+    land_unit: Literal["acres", "hectares"]
+
+
+class DirectoryResponse(BaseModel):
+    items: list[FarmerRecord]
+    total: int
+    summary: dict[str, int | float]
+
+
+class FarmListResponse(BaseModel):
+    items: list[FarmRecord]
+    total: int
+
+
+class FarmerProfileResponse(BaseModel):
+    farmer: FarmerRecord
+    summary: dict
+    recent: list[dict]
+
+
+class FarmProfileResponse(BaseModel):
+    farm: FarmRecord
+    summary: dict
+
+
+def pattern(value):
+    return {"$regex": escape(value.strip()[:120]), "$options": "i"}
+
+
+def page(request):
+    params = request.query_params
+    try:
+        return max(0, int(params.get("offset", 0))), max(1, min(100, int(params.get("limit", 30))))
+    except ValueError:
+        raise HTTPException(422, "Invalid page parameters.") from None
+
+
+def sort_options(request, keys, default):
+    key = request.query_params.get("sort", default)
+    return key if key in keys else default, -1 if request.query_params.get("direction") == "-1" else 1
+
+
+def field_filters(request, exact=(), partial=()):
+    return {**{key: request.query_params[key] for key in exact if request.query_params.get(key)},
+            **{key: pattern(request.query_params[key]) for key in partial if request.query_params.get(key, "").strip()}}
+
+
+def range_filter(request, start, end, convert):
+    try:
+        return {op: convert(request.query_params[key]) for op, key in (("$gte", start), ("$lte", end))
+                if request.query_params.get(key)}
+    except (ValueError, OverflowError):
+        raise HTTPException(422, "Enter a valid filter range.") from None
+
+
+def paged(store, query, request, keys, default, projection=None):
+    start, size = page(request)
+    key, direction = sort_options(request, keys, default)
+    sort = [(key, direction)] + ([("_id", 1)] if key != "_id" else [])
+    return {"items": list(store.find(query, projection).sort(sort).skip(start).limit(size)),
+            "total": store.count_documents(query)}
+
+
+def id_code(prefix):
+    return prefix + "-" + uuid4().hex[:12].upper()
+
+
+def ownership_lookup(collection, fields, group):
+    return {"$lookup": {"from": collection, "let": {"owner": "$_id", "org": "$organization_id"},
+                        "pipeline": [{"$match": {**fields, "$expr": {"$and": [
+                            {"$eq": ["$farmer_id", "$$owner"]}, {"$eq": ["$organization_id", "$$org"]}]}}},
+                                     {"$group": {"_id": None, **group}}], "as": collection + "_totals"}}
+
+
+@router.get("/farmers", response_model=DirectoryResponse)
+def list_farmers(request: Request, user=Depends(user_required)):
+    staff(user)
+    db = request.app.state.db
+    scope = farmer_scope(user)
+    query = {**scope, **field_filters(request, (*LOCATIONS, "status", "registered_by"), ("_id", "name", "mobile"))}
+    dates = range_filter(request, "registered_from", "registered_to", lambda value: date.fromisoformat(value).isoformat())
+    if dates:
+        query["registered_date"] = dates
+    if request.query_params.get("q"):
+        query["$or"] = [{key: pattern(request.query_params["q"])} for key in ("_id", "name", "mobile", "village")]
+    start, size = page(request)
+    key, direction = sort_options(request, {"_id", "name", "mobile", "village", "district", "farm_count", "land_acres",
+                                               "last_actual_date", "days_since", "status", "registered_name"}, "name")
+    order = {key: direction}
+    order.setdefault("_id", 1)
+    pipeline = [{"$match": query},
+                ownership_lookup("farms", {}, {"count": {"$sum": 1}, "land": {"$sum": "$land_acres"}}),
+                ownership_lookup("surveys", {"state": "approved", "plan.actual_date": {"$type": "string"}},
+                                 {"latest": {"$max": "$plan.actual_date"}}),
+                ownership_lookup("harvest_records", {"status": "completed"}, {"latest": {"$max": "$actual_date"}}),
+                {"$set": {"farm_count": {"$ifNull": [{"$first": "$farms_totals.count"}, 0]},
+                          "land_acres": {"$ifNull": [{"$first": "$farms_totals.land"}, 0]},
+                          "last_actual_date": {"$max": [{"$first": "$surveys_totals.latest"}, {"$first": "$harvest_records_totals.latest"}]}}},
+                {"$set": {"days_since": {"$dateDiff": {"startDate": {"$toDate": "$last_actual_date"},
+                                                       "endDate": {"$toDate": local_today(request).isoformat()}, "unit": "day"}}}},
+                {"$sort": order}, {"$skip": start}, {"$limit": size},
+                {"$project": {**PROJECTION, "farms_totals": 0, "surveys_totals": 0, "harvest_records_totals": 0}}]
+    stats = next(db.farms.aggregate([{"$match": organization_scope(user)},
+                                     {"$group": {"_id": None, "count": {"$sum": 1}, "area": {"$sum": "$land_acres"}}}]), {})
+    return {"items": list(db.farmers.aggregate(pipeline)), "total": db.farmers.count_documents(query),
+            "summary": {"farmers": db.farmers.count_documents(scope), "active_farmers": db.farmers.count_documents({**scope, "status": "active"}),
+                        "farms": stats.get("count", 0), "land_acres": stats.get("area", 0)}}
+
+
+@router.post("/farmers", status_code=201, response_model=FarmerRecord)
+def create_farmer(data: FarmerInput, request: Request, user=Depends(user_required)):
+    staff(user, "supervisor")
+    ident = id_code("FRM")
+    org = organization(user)
+    stamp = now()
+    key = "".join(ch for ch in data.mobile if ch.isdigit())
+    if len(key) == 12 and key.startswith("91"):
+        key = key[2:]
+    db = request.app.state.db
+    row = {"_id": ident, **data.model_dump(), "organization_id": org, "mobile_key": key, "user_id": ident,
+           "registered_by": user["_id"], "registered_name": user["name"], "registered_at": stamp,
+           "registered_date": local_today(request).isoformat(), "updated_at": stamp, "updated_by": user["name"]}
+    try:
+        db.farmers.insert_one({**row, "history": [{"action": "create", "at": stamp, "user_id": user["_id"]}]})
+    except DuplicateKeyError:
+        raise HTTPException(409, "This mobile number or email is already registered.") from None
+    row.pop("mobile_key")
+    return row
+
+
+def latest_count(db, query):
+    found = db.results.find_one({**query, "kind": "tree", "verification.count": {"$exists": True}},
+                                {"verification": 1, "survey_id": 1}, sort=[("verification.at", -1), ("_id", -1)])
+    return {"count": found["verification"]["count"], "survey_id": found["survey_id"],
+            "at": found["verification"]["at"]} if found else None
+
+
+def farmer_details(db, row, today):
+    ident = row["_id"]
+    query = {"organization_id": row["organization_id"], "farmer_id": ident}
+    farms = list(db.farms.find(query, {"land_acres": 1, "status": 1}))
+    harvests = history_rows(db, row)
+    kept = {key: value for key, value in row.items() if key not in PROJECTION}
+    kept["account_active"] = bool(db.users.find_one({"_id": row["user_id"], "active": True}, {"_id": 1}))
+    return {"farmer": kept, "summary": {**harvest_metrics(harvests, today), "farms": len(farms),
+            "active_farms": sum(item["status"] == "active" for item in farms),
+            "land_acres": sum(item["land_acres"] for item in farms), "verified_count": latest_count(db, query),
+            "surveys": db.surveys.count_documents(query),
+            "active_surveys": db.surveys.count_documents({**query, "state": {"$in": ["draft", "supervisor_review", "submitted", "recheck"]}}),
+            "pending_supervisor": db.surveys.count_documents({**query, "state": "supervisor_review"}),
+            "active_plans": sum(item["status"] != "completed" for item in harvests),
+            "upcoming": sum(item["status"] != "completed" and (item.get("approved_date") or "") >= today.isoformat() for item in harvests)},
+            "recent": list(db.results.find(query, {"kind": 1, "analysis_status": 1, "created_at": 1, "survey_id": 1, "source": 1, "record.is_mock": 1})
+                           .sort("created_at", -1).limit(5))}
+
+
+@router.get("/farmers/me", response_model=FarmerProfileResponse)
+def my_farmer(request: Request, user=Depends(user_required)):
+    staff(user, "farmer")
+    db = request.app.state.db
+    return farmer_details(db, farmer_record(db, user["_id"], user), local_today(request))
+
+
+@router.get("/farmers/{ident}", response_model=FarmerProfileResponse)
+def farmer(ident: str, request: Request, user=Depends(user_required)):
+    db = request.app.state.db
+    return farmer_details(db, farmer_record(db, ident, user), local_today(request))
+
+
+@router.post("/farmers/{ident}/photo", status_code=201)
+def upload_photo(ident: str, request: Request, photo: UploadFile = File(...), user=Depends(user_required)):
+    staff(user, "supervisor")
+    db = request.app.state.db
+    row = farmer_record(db, ident, user)
+    if row["registered_by"] != user["_id"] or row.get("photo_id"):
+        raise HTTPException(403, "Only the registering supervisor can add the initial photograph.")
+    buffer = io.BytesIO()
+    try:
+        content = photo.file.read(5_000_001)
+        if len(content) > 5_000_000:
+            raise ValueError()
+        with Image.open(io.BytesIO(content)) as image:
+            if image.width * image.height > 20_000_000:
+                raise ValueError()
+            image.thumbnail((512, 512))
+            image.convert("RGB").save(buffer, "JPEG")
+    except (OSError, ValueError, Image.DecompressionBombError):
+        raise HTTPException(422, "Choose a valid profile photograph up to 5 MB.") from None
+    bucket = request.app.state.bucket
+    key = bucket.upload_from_stream("farmer-profile.jpg", buffer.getvalue(),
+                                    metadata={"farmer_id": ident, "organization_id": row["organization_id"]})
+    stamp = now()
+    if not db.farmers.update_one({"_id": ident, "photo_id": {"$exists": False}}, {
+        "$set": {"photo_id": str(key), "updated_at": stamp, "updated_by": user["name"]},
+        "$push": {"history": {"action": "set_photo", "at": stamp, "user_id": user["_id"]}},
+    }).modified_count:
+        bucket.delete(key)
+        raise HTTPException(409, "A photograph has already been added.")
+    return {"saved": True}
+
+
+@router.get("/farmers/{ident}/photo")
+def photo(ident: str, request: Request, user=Depends(user_required)):
+    row = farmer_record(request.app.state.db, ident, user)
+    if not row.get("photo_id"):
+        raise HTTPException(404, "Profile photograph not found.")
+    with request.app.state.bucket.open_download_stream(ObjectId(row["photo_id"])) as file:
+        return Response(file.read(), media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+
+
+@router.get("/farmers/{ident}/farms", response_model=FarmListResponse)
+def farms(ident: str, request: Request, user=Depends(user_required)):
+    db = request.app.state.db
+    owner = farmer_record(db, ident, user)
+    query = {"farmer_id": ident, "organization_id": owner["organization_id"],
+             **field_filters(request, ("village", "status"), ("_id", "name", "crop_type"))}
+    if request.query_params.get("q"):
+        query["$or"] = [{key: pattern(request.query_params["q"])} for key in ("_id", "name", "village")]
+    bounds = range_filter(request, "land_from", "land_to", float)
+    if bounds:
+        query["land_acres"] = bounds
+    data = paged(db.farms, query, request, {"_id", "name", "village", "land_area", "crop_type", "status"}, "name", {"history": 0})
+    for item in data["items"]:
+        item.update(farm_summary(db, item, owner, local_today(request)))
+    return data
+
+
+@router.post("/farmers/{ident}/farms", status_code=201, response_model=FarmRecord)
+def create_farm(ident: str, data: FarmInput, request: Request, user=Depends(user_required)):
+    staff(user, "supervisor")
+    db = request.app.state.db
+    farmer = farmer_record(db, ident, user)
+    if farmer["status"] != "active":
+        raise HTTPException(409, "This farmer registration is inactive.")
+    manager_query = {**organization_scope(user), "role": "manager", "active": True}
+    if data.manager_id:
+        manager_query["_id"] = data.manager_id
+    managers = list(db.users.find(manager_query, {"_id": 1}).limit(2))
+    if len(managers) != 1:
+        raise HTTPException(422, "Choose an active manager from your organization.")
+    sections = [item.model_dump() for item in data.sections]
+    for section in sections:
+        section["name"] = section["name"].strip()
+        section["_id"] = id_code("SEC")
+    if not all(item["name"] for item in sections) or len({item["name"].casefold() for item in sections}) != len(sections):
+        raise HTTPException(422, "Enter a distinct name for every section.")
+    if sum(item["area"] or 0 for item in sections) > data.land_area:
+        raise HTTPException(422, "The combined section area cannot exceed the farm area.")
+    stamp = now()
+    row = {"_id": id_code("FARM"), **data.model_dump(exclude={"sections", "manager_id"}), "sections": sections,
+           "organization_id": organization(user), "farmer_id": ident, "farmer_name": farmer["name"],
+           "land_acres": data.land_area * (ACRES_PER_HECTARE if data.land_unit == "hectares" else 1),
+           "manager_id": managers[0]["_id"], "supervisor_id": user["_id"], "created_at": stamp, "created_by": user["_id"]}
+    db.farms.insert_one({**row, "history": [{"action": "create", "at": stamp, "user_id": user["_id"]}]})
+    return row
+
+
+def farm_summary(db, farm, farmer, today):
+    fields = {"organization_id": farm["organization_id"], "farmer_id": farmer["_id"], "farm_id": farm["_id"]}
+    last = db.surveys.find_one(fields, {"survey_date": 1}, sort=[("survey_date", -1)])
+    return {**harvest_metrics(history_rows(db, farmer, farm["_id"]), today), "verified_count": latest_count(db, fields),
+            "last_survey_date": last["survey_date"] if last else None}
+
+
+@router.get("/farms/{ident}", response_model=FarmProfileResponse)
+def farm_detail(ident: str, request: Request, user=Depends(user_required)):
+    db = request.app.state.db
+    farm, farmer = farm_record(db, ident, user)
+    return {"farm": {key: value for key, value in farm.items() if key != "history"},
+            "summary": farm_summary(db, farm, farmer, local_today(request))}
+
+
+@router.get("/farms/{ident}/{resource}")
+def farm_activity(ident: str, resource: Literal["sections", "surveys", "images", "results", "jobs"],
+                  request: Request, user=Depends(user_required)):
+    db = request.app.state.db
+    farm, _ = farm_record(db, ident, user)
+    match = {"organization_id": farm["organization_id"], "farmer_id": farm["farmer_id"], "farm_id": ident}
+    if request.query_params.get("survey_id"):
+        match["_id" if resource in {"surveys", "images"} else "survey_id"] = request.query_params["survey_id"]
+    if resource == "sections":
+        start, size = page(request)
+        return {"items": farm["sections"][start:start+size], "total": len(farm["sections"])}
+    if resource == "surveys":
+        match.update(field_filters(request, ("state",), ("_id",)))
+        start, size = page(request)
+        key, direction = sort_options(request, {"_id", "survey_date", "state"}, "survey_date")
+        order = {key: direction}
+        order.setdefault("_id", 1)
+        stages = [{"$match": match}, {"$sort": order}, {"$skip": start}, {"$limit": size},
+                  {"$lookup": {"from": "jobs", "let": {"survey": "$_id"}, "pipeline": [
+                      {"$match": {"$expr": {"$eq": ["$survey_id", "$$survey"]}}}, {"$sort": {"created_at": -1}},
+                      {"$limit": 1}, {"$project": {"status": 1}}], "as": "latest"}},
+                  {"$set": {"analysis_status": {"$first": "$latest.status"}, "image_count": {"$size": "$images"}}},
+                  {"$unset": ["latest", "history"]}]
+        return {"items": list(db.surveys.aggregate(stages)), "total": db.surveys.count_documents(match)}
+    if resource != "images":
+        match.update(field_filters(request, ("kind", "state", "analysis_status"), ("_id",)))
+        return paged(db[resource], match, request, {"_id", "survey_date", "created_at", "state", "kind", "analysis_status"}, "_id")
+    query = {("image." + key): value for key, value in field_filters(request, ("view",), ("name",)).items()}
+    captured = range_filter(request, "captured_from", "captured_to", lambda value: date.fromisoformat(value).isoformat())
+    if captured:
+        query["image.captured_on"] = captured
+    stages = [{"$match": match}, {"$unwind": "$images"},
+              {"$project": {"_id": "$images._id", "image": "$images", "survey_id": "$_id"}},
+              {"$match": query}, {"$lookup": {"from": "results", "let": {"survey": "$survey_id", "image": "$_id"},
+                "pipeline": [{"$match": {"$expr": {"$and": [{"$eq": ["$survey_id", "$$survey"]},
+                  {"$in": ["$$image", "$image_ids"]}]}}}, {"$sort": {"created_at": -1}}, {"$limit": 1},
+                  {"$project": {"analysis_status": 1, "record.annotated_image_url": 1}}], "as": "latest"}},
+              {"$set": {"analysis_status": {"$ifNull": [{"$first": "$latest.analysis_status"}, "pending"]},
+                        "annotation": {"$first": "$latest.record.annotated_image_url"}}}, {"$unset": "latest"}]
+    status = request.query_params.get("analysis_status")
+    if status:
+        stages.append({"$match": {"analysis_status": status}})
+    start, size = page(request)
+    key, direction = sort_options(request, {"image.name", "image.view", "image.captured_on", "image.uploaded_at", "survey_id", "analysis_status"}, "image.uploaded_at")
+    stages.append({"$facet": {"items": [{"$sort": {key: direction, "_id": 1}}, {"$skip": start}, {"$limit": size}],
+                              "count": [{"$count": "total"}]}})
+    data = next(db.surveys.aggregate(stages), {"items": [], "count": []})
+    return {"items": data["items"], "total": data["count"][0]["total"] if data["count"] else 0}
+
+
+@router.get("/value-help/{kind}")
+def value_help(kind: str, request: Request, user=Depends(user_required)):
+    db = request.app.state.db
+    params = request.query_params
+    text = params.get("q", "")
+    start, size = page(request)
+    org = organization_scope(user)
+    if kind == "farmer":
+        staff(user)
+        query = {**farmer_scope(user), **field_filters(request, (*LOCATIONS, "status"))}
+        fields, store = ("_id", "name", "mobile", "village", "district"), db.farmers
+    elif kind == "farm":
+        owner = farmer_record(db, params.get("farmer_id") or user["_id"], user)
+        query = {"organization_id": owner["organization_id"], "farmer_id": owner["_id"],
+                 **field_filters(request, ("status", "village"))}
+        fields, store = ("_id", "name", "village"), db.farms
+    elif kind in {"section", "survey", "harvest"}:
+        farm, owner = farm_record(db, params.get("farm_id", ""), user)
+        if kind == "section":
+            rows = [item for item in farm["sections"] if not params.get("status") or item["status"] == params["status"]]
+        elif kind == "harvest":
+            rows = [{**row, "name": row.get("actual_date") or row.get("approved_date")} for row in history_rows(db, owner, farm["_id"])
+                    if not params.get("section_id") or row.get("section_id") == params["section_id"]]
+        else:
+            query = {"organization_id": owner["organization_id"], "farm_id": farm["_id"]}
+            if text:
+                query["$or"] = [{key: pattern(text)} for key in ("_id", "section", "survey_date")]
+            data = paged(db.surveys, query, request, {"_id", "survey_date"}, "survey_date",
+                         {"section": 1, "survey_date": 1, "state": 1})
+            data["items"] = [{**row, "name": row["survey_date"] + " · " + row["section"]} for row in data["items"]]
+            return data
+        rows = [row for row in rows if not text or text.casefold() in (row["_id"] + " " + (row.get("name") or "")).casefold()]
+        return {"items": rows[start:start+size], "total": len(rows)}
+    elif kind in LOCATIONS:
+        position = LOCATIONS.index(kind)
+        parents = {key: params[key] for key in LOCATIONS[:position] if params.get(key)}
+        # Locations come from registered records. New values may be entered in registration forms.
+        query = {**farmer_scope(user), **parents, kind: pattern(text) if text else {"$type": "string"}}
+        farm_query = {**org, **parents, kind: query[kind]}
+        if user["role"] == "farmer":
+            farm_query["farmer_id"] = user["_id"]
+        grouped = db.farmers.aggregate([{"$match": query}, {"$project": {kind: 1}},
+            {"$unionWith": {"coll": "farms", "pipeline": [{"$match": farm_query}, {"$project": {kind: 1}}]}},
+            {"$group": {"_id": "$" + kind}}, {"$sort": {"_id": 1}},
+            {"$facet": {"items": [{"$skip": start}, {"$limit": size}], "count": [{"$count": "total"}]}}])
+        data = next(grouped, {"items": [], "count": []})
+        return {"items": [{**row, "name": row["_id"]} for row in data["items"]],
+                "total": data["count"][0]["total"] if data["count"] else 0}
+    elif kind in {"registered_by", "manager"}:
+        staff(user)
+        query = {**org, "role": "manager" if kind == "manager" else "supervisor"}
+        if kind == "manager":
+            query["active"] = True
+        fields, store = ("name",), db.users
+    else:
+        raise HTTPException(404, "Value help is unavailable.")
+    if text:
+        query["$or"] = [{key: pattern(text)} for key in fields]
+    projection = {key: 1 for key in (*fields, "name", "status", "land_area", "land_unit", "farmer_name")}
+    return paged(store, query, request, {"name", "_id"}, "name", projection)

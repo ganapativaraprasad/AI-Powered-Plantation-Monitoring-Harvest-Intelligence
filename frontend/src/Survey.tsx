@@ -278,7 +278,7 @@ function Findings({detail, canRun=false}: {detail:SurveyDetail; canRun?:boolean}
         images={survey.images} surveyId={survey._id} editable={editable} onSelect={id=>select('fruitResult',id)}/>}
   </div>
 }
-function UploadStage({detail,reload}: {detail: SurveyDetail;reload:()=>void}) {
+function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:()=>void;farmer?:boolean}) {
   const s=detail.survey
   const {data: models,error:modelError}=useData<ModelCatalog>('/fruit/models')
   const {data: treeStatus}=useData<{provider: string; is_mock: boolean; error?: string}>('/tree-count/status')
@@ -376,7 +376,7 @@ function UploadStage({detail,reload}: {detail: SurveyDetail;reload:()=>void}) {
       <label>{t("Image capture date")}<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
       <div><small>{t("Notes")}</small><span>{s.notes||'—'}</span></div>
     </div></Panel>
-    <div className="actions upload-actions"><button className="button secondary" aria-expanded={showConfig} onClick={()=>setShowConfig(v=>!v)}>{showConfig?t('Hide'):t('Show')} {t("Gemini settings")}</button>
+    <div className="actions upload-actions">{!farmer&&<button className="button secondary" aria-expanded={showConfig} onClick={()=>setShowConfig(v=>!v)}>{showConfig?t('Hide'):t('Show')} {t("Gemini settings")}</button>}
       {detail.results.length>0&&<Link className="button" to={'/surveys/'+s._id+'/results'}>{t("Continue to results")}</Link>}</div>
     {showConfig&&<Panel title={t("Gemini settings")}><div className="form two">
       {modelError&&<p className="alert">{modelError}</p>}
@@ -417,6 +417,10 @@ function UploadStage({detail,reload}: {detail: SurveyDetail;reload:()=>void}) {
 }
 function ReviewStage({detail,user,decision,reload}: {detail:SurveyDetail;user:User;decision:boolean;reload:()=>void}) {
   const s=detail.survey, supervisor=user.role==='supervisor'
+  const managerAssigned=!s.manager_id||s.manager_id===user._id
+  const [actual,setActual]=useState(s.plan?.actual_date||'')
+  const [quantity,setQuantity]=useState(s.plan?.quantity?.toString()||'')
+  const [unit,setUnit]=useState(s.plan?.unit||'kg')
   const {data: areas}=useData<Area[]>('/areas')
   const [notes,setNotes]=useState(supervisor?s.review.notes||'':s.manager_notes||'')
   const [ids,setIds]=useState(s.review.candidate_ids||[])
@@ -435,21 +439,30 @@ function ReviewStage({detail,user,decision,reload}: {detail:SurveyDetail;user:Us
     }
     if(action==='approve'&&!date){setFormError(t('Choose an approved harvest date.'));return}
     if(['approve','reject','recheck','submit'].includes(action)&&!window.confirm(t('Confirm ')+label(action).toLowerCase()+t(' for this survey?')))return
+    if(action==='progress'&&s.farm_id&&progress==='completed'&&(!actual||!Number.isFinite(+quantity)||+quantity<=0)){
+      setFormError(t('Enter the actual harvest date, quantity and unit.'));return
+    }
     setBusy(true);setMsg('')
     try {
-      await api.post('/surveys/'+s._id+'/decision',{action,notes,candidate_ids:ids,proposed_date:date||null,approved_date:date||null,progress})
+      await api.post('/surveys/'+s._id+'/decision',{action,notes,candidate_ids:ids,proposed_date:date||null,approved_date:date||null,progress,completion:action==='progress'&&s.farm_id&&progress==='completed'?{actual_date:actual,quantity:+quantity,unit}:null})
       setMsg('Survey updated.');reload()
     }catch(err){setFormError(errorMessage(err))}finally{setBusy(false)}
   }
-  const locked=supervisor?!isEditable(s.state)||Boolean(detail.job?.active):s.state!=='submitted'
+  const locked=supervisor
+    ? Boolean(detail.job?.active)||!(s.state==='supervisor_review'||(isEditable(s.state)&&s.supervisor_id===user._id&&s.author_role!=='farmer'))
+    : s.state!=='submitted'||!managerAssigned
   const suggested=detail.results.flatMap(r=>((r.record?.individual_bunches?.length?r.record.individual_bunches:r.record?[r.record]:[])))
     .map(r=>r.fruit_intelligence?.harvest_time).filter(t=>t?.harvest_window_start&&t.harvest_window_end)
   const notesPanel = <Panel title={supervisor?t('Supervisor Notes'):s.state==='approved'?t('Approved Harvest Plan'):decision?t('Decision Panel'):t('Manager Review')}>
-        {s.state==='approved'&&!supervisor?<div className="form"><p>{t("Approved date")} <strong>{prettyDate(s.plan?.approved_date)}</strong></p><label>{t("Execution status")}<select value={progress} onChange={e=>setProgress(e.target.value)}><option value="not_started">{t("Not started")}</option><option value="in_progress">{t("In progress")}</option><option value="completed">{t("Completed")}</option></select></label><button className="button" disabled={busy} onClick={()=>void send('progress')}>{t("Save progress")}</button></div>:
+        {s.state==='approved'&&!supervisor?<div className="form"><p>{t("Approved date")} <strong>{prettyDate(s.plan?.approved_date)}</strong></p><label>{t("Execution status")}<select value={progress} disabled={!managerAssigned||!!s.plan?.actual_date} onChange={e=>setProgress(e.target.value)}><option value="not_started">{t("Not started")}</option><option value="in_progress">{t("In progress")}</option><option value="completed">{t("Completed")}</option></select></label>{s.farm_id&&progress==='completed'&&<div className="filter-grid">
+          <label>{t('Actual Harvest Date')}<input type="date" value={actual} disabled={!!s.plan?.actual_date||!managerAssigned} onChange={e=>setActual(e.target.value)}/></label>
+          <label>{t('Harvest Quantity')}<input type="number" min="0.001" step="any" value={quantity} disabled={!!s.plan?.actual_date||!managerAssigned} onChange={e=>setQuantity(e.target.value)}/></label>
+          <label>{t('Unit')}<select value={unit} disabled={!!s.plan?.actual_date||!managerAssigned} onChange={e=>setUnit(e.target.value)}><option value="kg">{t('kg')}</option><option value="tonnes">{t('tonnes')}</option></select></label>
+        </div>}<button className="button" disabled={busy||!managerAssigned||!!s.plan?.actual_date} onClick={()=>void send('progress')}>{t("Save progress")}</button></div>:
         <div className="form">
           <label>{supervisor?t('Field observations'):t('Manager comments')}<textarea value={notes} onChange={e=>setNotes(e.target.value)} rows={5} maxLength={3000} disabled={locked}/></label>
           {(supervisor||decision)&&<label>{supervisor?t('Proposed harvest date'):t('Approved harvest date')}<input type="date" value={date} onChange={e=>setDate(e.target.value)} disabled={locked}/></label>}
-          {supervisor?<div className="actions"><button className="button secondary" disabled={locked||busy} onClick={()=>void send('save_review')}>{t("Save draft")}</button><button className="button" disabled={locked||busy} onClick={()=>void send('submit')}>{t("Send to manager")}</button></div>
+          {supervisor?<div className="actions"><button className="button secondary" disabled={locked||busy} onClick={()=>void send('save_review')}>{t("Save draft")}</button><button className="button" disabled={locked||busy} onClick={()=>void send('submit')}>{t("Send to manager")}</button>{s.state==='supervisor_review'&&<button type="button" className="button secondary" disabled={locked||busy} onClick={()=>void send('return_evidence')}>{t('Request New Evidence')}</button>}</div>
             :<div className={decision?'decision-actions':'actions'}>
               {decision&&<button className="button approve-button" disabled={locked||busy} onClick={()=>void send('approve')}>{t("Approve harvest")}</button>}
               <button className="button" disabled={locked||busy} onClick={()=>void send('recheck')}>{t("Ask for recheck")}</button>
@@ -465,6 +478,7 @@ function ReviewStage({detail,user,decision,reload}: {detail:SurveyDetail;user:Us
       {!supervisor&&!decision&&<Panel title={t("Area View")}><SectionMap area={areas?.find(a=>a._id===s.area_id)} section={s.section}/><small>{t("Schematic section layout")}</small></Panel>}
       <div><Panel title={supervisor?t('Review Summary'):decision?t('Request Details'):t('Supervisor Findings')}>
         {!supervisor&&decision&&<dl className="facts"><div><dt>{t("Request ID")}</dt><dd>{s._id}</dd></div><div><dt>{t("Area")}</dt><dd>{s.area_name} · {s.section}</dd></div><div><dt>{t("Requested by")}</dt><dd>{s.supervisor_name}</dd></div></dl>}
+        {s.field_observations&&<p className="callout">{t('Farmer observations')} · {s.field_observations}</p>}
         {detail.candidates.length>0?<div className="table-wrap workflow-table"><table><thead><tr><th>{t("Fruit bunch")}</th><th>{t("Maturity")}</th><th>{t("Status")}</th></tr></thead><tbody>
           {detail.candidates.map(c=><tr key={c.id}><td><label className="check"><input type="checkbox" checked={ids.includes(c.id)} disabled={!supervisor||locked} onChange={e=>setIds(v=>e.target.checked?[...v,c.id]:v.filter(x=>x!==c.id))}/>
             <span>{c.label}{c.source==='seeded'&&<small>{t("Demo")}</small>}</span></label></td><td>{label(c.maturity)}</td><td><Badge value={c.readiness}/></td></tr>)}
@@ -509,23 +523,45 @@ const treeStageLabels: Record<string,string> = {
   'preparing results':'Preparing results',
 }
 
+function FarmerReview({detail,reload}:{detail:SurveyDetail;reload:()=>void}) {
+  const s=detail.survey
+  const [notes,setNotes]=useState(s.field_observations||s.notes||'')
+  const [error,setError]=useState(''),[busy,setBusy]=useState(false)
+  return <Panel title="Submit for Supervisor Verification">
+    {s.supervisor_notes&&<p className="callout">{s.supervisor_notes}</p>}
+    {s.manager_notes&&<p className="callout">{s.manager_notes}</p>}
+    <form className="form" onSubmit={e=>{
+      e.preventDefault();setBusy(true);setError('')
+      void api.post('/surveys/'+s._id+'/decision',{action:'submit_evidence',notes}).then(reload)
+        .catch(err=>setError(errorMessage(err))).finally(()=>setBusy(false))
+    }}>
+      <label>{t('Field observations')}<textarea value={notes} onChange={e=>setNotes(e.target.value)} maxLength={3000} required disabled={!isEditable(s.state)}/></label>
+      <button className="button" disabled={!isEditable(s.state)||!s.images.length||Boolean(detail.job?.active)||busy}>{t('Submit for Supervisor Verification')}</button>
+      {error&&<p className="alert" role="alert">{error}</p>}
+    </form>{s.plan&&<p>{t('Approved Harvest Date')} · {prettyDate(s.plan.approved_date)} · <Badge value={s.plan.progress}/></p>}
+  </Panel>
+}
+
 export function SurveyPage({user}: {user:User}) {
   const {id,step}=useParams()
   const path='/surveys/'+id
   const current=step||'results'
   const supervisor=user.role==='supervisor'
   const {data,error,reload}=useSurveyDetail(path,current)
-  const destination=supervisor?'/history':'/reviews'
+  const farmer=user.role==='farmer'
+  const destination=farmer?'/my-surveys':supervisor?'/history':'/reviews'
   if(!data||data.survey._id!==id)return <>
     <Header title={t("Survey")}/>
     <Panel title={t("Survey record")}><Pending error={error==='Not Found'?t('This survey could not be found.'):error} retry={reload}/>
       <Link className="table-link" to={destination}><ArrowLeft size={16}/> {t("Back to surveys")}</Link></Panel>
   </>
-  if(!(supervisor?['upload','progress','results','review']:['results','review','decision']).includes(current))return <Navigate to={path+'/results'} replace/>
   const {survey:s,job}=data
-  const tabs=supervisor?[['upload','Upload images'],['progress','Analysis progress'],['results','AI results'],['review','Review & send']]:[['results','Survey evidence'],['review','Survey review'],['decision','Harvest decision']]
+  const capture=farmer?s.created_by===user._id:supervisor&&s.supervisor_id===user._id&&s.author_role!=='farmer'
+  if(!(capture?['upload','progress','results','review']:farmer?['results']:supervisor?['results','review']:['results','review','decision']).includes(current))return <Navigate to={path+'/results'} replace/>
+  const tabs=capture?[['upload','Upload images'],['progress','Analysis progress'],['results','AI results'],['review',farmer?'Submit for Supervisor Verification':'Review & send']]:
+    farmer?[['results','AI results']]:supervisor?[['results','AI results'],['review','Survey review']]:[['results','Survey evidence'],['review','Survey review'],['decision','Harvest decision']]
   const titles: Record<string,string>={upload:'Upload Survey Images',progress:'AI Analysis in Progress',results:'AI Analysis Results',
-    review:supervisor?t('Review & Send to Manager'):t('Survey Review'),decision:s.state==='approved'?t('Approved Harvest Plan'):t('Harvest Decision')}
+    review:farmer?t('Submit for Supervisor Verification'):supervisor?t('Review & Send to Manager'):t('Survey Review'),decision:s.state==='approved'?t('Approved Harvest Plan'):t('Harvest Decision')}
   const descriptions: Record<string,string>={upload:'Upload top-view and close-view images for one survey.',
     progress:'Follow the image checks for this survey.',results:'Review the findings from your uploaded images.',
     review:supervisor?t('Check the findings, add notes, and send the harvest request for approval.'):t('Review the survey results sent by the supervisor.'),
@@ -535,20 +571,20 @@ export function SurveyPage({user}: {user:User}) {
   const review=current==='review'||current==='decision'&&!supervisor
   return <>
     <Header title={titles[current]||titles.results} intro={descriptions[current]||descriptions.results} action={<Badge value={s.state}/>}/>
-    <div className="survey-context"><Link className="table-link" to={destination}><ArrowLeft size={15}/> {t("Surveys")}</Link><span>{s.area_name} · {s.section} · {prettyDate(s.survey_date)}</span></div>
+    <div className="survey-context"><Link className="table-link" to={destination}><ArrowLeft size={15}/> {t("Surveys")}</Link><span>{s.farmer_name&&s.farmer_name+' · '}{s.farm_id?<Link to={'/farms/'+s.farm_id}>{s.area_name}</Link>:s.area_name} · {s.section} · {prettyDate(s.survey_date)}</span></div>
     {error&&<Pending error={error} retry={reload}/>}
-    {current==='results'&&job?.active&&<p className="callout" role="status">{t("Analysis is in progress.")} {supervisor&&<Link to={path+'/progress'}>{t("View analysis progress")}</Link>}</p>}
+    {current==='results'&&job?.active&&<p className="callout" role="status">{t("Analysis is in progress.")} {capture&&<Link to={path+'/progress'}>{t("View analysis progress")}</Link>}</p>}
     {s.source==='seeded'&&<p className="callout">{t("Demonstration survey")}</p>}
     {s.manager_notes&&supervisor&&<p className="callout">{t("Manager note ·")} {s.manager_notes}</p>}
-    <nav className="tabs workflow-tabs" aria-label={t("Survey workflow")}>{tabs.map(([stepKey,name],index)=><NavLink className={current===stepKey?'active':''} key={stepKey} to={path+'/'+stepKey}><span aria-hidden="true">{index+1}</span>{t(name)}</NavLink>)}</nav>
+    <nav className="tabs workflow-tabs" aria-label={t("Survey workflow")}>{tabs.map(([stepKey,name])=><NavLink className={current===stepKey?'active':''} key={stepKey} to={path+'/'+stepKey}>{t(name)}</NavLink>)}</nav>
     {review&&<MetricCards items={[
       {icon:MapPin,name:'Area',value:s.area_name},
       {icon:CalendarDays,name:s.plan&&current==='decision'?t('Harvest Date'):current==='decision'?t('Proposed Date'):t('Survey Date'),value:prettyDate(current==='decision'?(s.plan?.approved_date||s.review.proposed_date):s.survey_date)},
       {icon:Sprout,name:'Trees Counted in Latest Live Scan',value:tree?.record?.total_tree_count??'—',tone:'green'},
       {icon:ShoppingBasket,name:'Selected Bunches',value:s.review.candidate_ids?.length??0,tone:'green'},
     ]}/>}
-    {current==='upload'&&supervisor?<UploadStage key={s._id} detail={data} reload={reload}/>:
-    current==='progress'&&supervisor?<div className="dashboard-grid plan-grid"><Panel title={t("Image Checks")}>
+    {current==='upload'&&capture?<UploadStage key={s._id} detail={data} reload={reload} farmer={farmer}/>:
+    current==='progress'&&capture?<div className="dashboard-grid plan-grid"><Panel title={t("Image Checks")}>
       {job?<div className="progress-card"><div className="progress-icon">{job.kind==='tree'?<Sprout size={29}/>:<Camera size={29}/>}</div>
       {job.kind==='tree'?
         job.active&&job.tree_stage&&treeStageLabels[job.tree_stage]&&<p role="status">{t(treeStageLabels[job.tree_stage])}</p>:
@@ -557,8 +593,8 @@ export function SurveyPage({user}: {user:User}) {
       {!job.active&&<Link className="button" to={path+'/results?view='+job.kind}>{t("Open results")}</Link>}</div>:<Empty>{t("No analysis has been started.")} <Link to={path+'/upload'}>{t("Upload images")}</Link></Empty>}
     </Panel><Panel title={t("Survey Info")}><dl className="facts"><div><dt>{t("Area")}</dt><dd>{s.area_name}</dd></div><div><dt>{t("Section")}</dt><dd>{s.section}</dd></div>
         <div><dt>{t("Supervisor")}</dt><dd>{s.supervisor_name}</dd></div><div><dt>{t("Survey date")}</dt><dd>{prettyDate(s.survey_date)}</dd></div><div><dt>{t("Images")}</dt><dd>{s.images.length} files</dd></div>
-      </dl></Panel></div>:review?<ReviewStage key={s._id+current} detail={data} user={user} decision={current==='decision'} reload={reload}/>:
-    <Findings key={s._id} detail={data} canRun={supervisor}/>}
+      </dl></Panel></div>:review&&farmer?<FarmerReview key={s._id} detail={data} reload={reload}/>:review?<ReviewStage key={s._id+current} detail={data} user={user} decision={current==='decision'} reload={reload}/>:
+    <Findings key={s._id} detail={data} canRun={supervisor&&capture}/>}
     {s.history.length>0&&<details className="panel"><summary>{t("Survey history")}</summary><ul className="timeline">{s.history.map((h,i)=><li key={i}><strong>{label(h.action)}</strong> · {h.user} · {prettyDate(h.at)}{h.notes&&<p>{h.notes}</p>}</li>)}</ul></details>}
   </>
 }

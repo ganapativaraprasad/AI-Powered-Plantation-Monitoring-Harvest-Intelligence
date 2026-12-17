@@ -48,8 +48,8 @@ export function useData<T>(path: string, interval = 0, fetchData: DataLoader<T> 
   return {...current, reload: () => setVersion(v => v+1)}
 }
 export function Badge({value}: {value: string}) {
-  const tone = ['approved','completed','ready','good','yes','healthy'].includes(value.toLowerCase()) ? 'positive'
-    : ['submitted','recheck','requires_inspection','partial','running','mock','potentially_ready','average','ok','pending'].includes(value) ? 'attention'
+  const tone = ['active','approved','completed','ready','good','yes','healthy'].includes(value.toLowerCase()) ? 'positive'
+    : ['supervisor_review','submitted','recheck','requires_inspection','partial','running','mock','potentially_ready','average','ok','pending'].includes(value) ? 'attention'
     : ['failed','rejected','interrupted'].includes(value) ? 'danger' : 'neutral'
   return <span className={'badge '+tone}>{label(value)}</span>
 }
@@ -89,5 +89,5 @@ export type Metric = {icon: LucideIcon; name: string; value: string | number; to
 export function MetricCards({items}: {items: Metric[]}) {
   return <div className="stats metric-cards">{items.map(({icon:Icon,name,value,tone,hint})=>
     <article key={name} className="stat" title={hint&&t(hint)}><span className={'stat-icon '+(tone||'')}><Icon size={23}/></span>
-      <div><span>{t(name)}</span><strong>{typeof value==='number'?value.toLocaleString('en-IN'):t(value)}</strong></div></article>)}</div>
+      <div><span>{t(name)}</span><strong className={value==='Not evaluated'?'unevaluated':undefined}>{typeof value==='number'?value.toLocaleString('en-IN'):t(value)}</strong></div></article>)}</div>
 }

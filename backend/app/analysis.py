@@ -18,6 +18,7 @@ from .auth import role, user_required
 from .database import now
 from .engine import AnalysisError, LABELS, StoredEvaluation, evaluate, evaluate_harvest_time
 from .surveys import editable, get_survey, revise, stored_image
+from .ownership import capture_allowed, context, staff
 from .tree_counting import GeminiTreeProvider
 
 router = APIRouter(tags=["Analysis"])
@@ -65,10 +66,11 @@ def run_tree_job(app, job, specs, actor_id):
     status = "interrupted"
     worker_started = perf_counter()
     try:
-        actor = db.users.find_one({"_id": actor_id, "active": True, "role": "supervisor"})
+        actor = db.users.find_one({"_id": actor_id, "active": True, "role": {"$in": ["supervisor", "farmer"]}})
         if actor is None:
             raise PermissionError("Tree job actor no longer has access.")
         survey = get_survey(db, survey_id, actor)
+        capture_allowed(survey, actor)
         if survey.get("running_job") != job_id:
             raise PermissionError("Tree job no longer owns the survey.")
         with app.state.tree.batch() as batch:
@@ -77,7 +79,7 @@ def run_tree_job(app, job, specs, actor_id):
                 if image["view"] != "top" or image["grid_id"] != original["grid_id"]:
                     raise ValueError("Tree job image changed after submission.")
                 telemetry = TreeTelemetry(stage)
-                result = {"_id": f"{job_id}-{image['_id']}", "survey_id": survey_id, "job_id": job_id,
+                result = {"_id": f"{job_id}-{image['_id']}", "survey_id": survey_id, "job_id": job_id, **context(job),
                           "kind": "tree", "image_ids": [image["_id"]], "created_at": now()}
                 has_annotation = False
                 error = None
@@ -94,7 +96,7 @@ def run_tree_job(app, job, specs, actor_id):
                         with telemetry.time("gridfs_annotation_write"):
                             app.state.bucket.upload_from_stream_with_id(
                                 result["_id"], image["name"] + ".annotated.jpg", tree.annotation_jpeg,
-                                metadata={"survey_id": survey_id, "image_id": tree.image_id},
+                                metadata={**context(job), "survey_id": survey_id, "image_id": tree.image_id},
                             )
                         has_annotation = True
                         tree.annotated_image_url = f"/api/v1/tree-count/results/{result['_id']}/annotation"
@@ -150,9 +152,16 @@ def run_job(app, job, specs, data, actor_id):
     failed = 0
     blocked = None
     try:
+        actor = db.users.find_one({"_id": actor_id, "active": True})
+        if not actor:
+            raise PermissionError("Analysis actor no longer has access.")
+        survey = get_survey(db, job["survey_id"], actor)
+        capture_allowed(survey, actor)
+        if survey.get("running_job") != job["_id"]:
+            raise PermissionError("Analysis job no longer owns the survey.")
         for group in specs:
             image_ids = [item["_id"] for item in group]
-            result = {"_id": uuid4().hex, "survey_id": job["survey_id"], "job_id": job["_id"],
+            result = {"_id": uuid4().hex, "survey_id": job["survey_id"], "job_id": job["_id"], **context(job),
                       "kind": job["kind"], "image_ids": image_ids, "created_at": now()}
             try:
                 if blocked:
@@ -186,10 +195,11 @@ def run_job(app, job, specs, data, actor_id):
 
 
 def submit(request, data, user, kind):
-    role(user, "supervisor")
+    staff(user, "supervisor", "farmer")
     app = request.app
     db = app.state.db
     survey = get_survey(db, data.survey_id, user)
+    capture_allowed(survey, user)
     editable(survey)
     images = [stored_image(survey, key) for key in dict.fromkeys(data.image_ids)]
     if not images or any(item["view"] != ("top" if kind == "tree" else "close") for item in images):
@@ -222,7 +232,7 @@ def submit(request, data, user, kind):
         except AnalysisError as error:
             raise HTTPException(422 if error.kind == "model" else 503, str(error)) from None
     specs = [images] if data.mode == "multiview" and kind == "fruit" else [[item] for item in images]
-    job = {"_id": uuid4().hex, "survey_id": data.survey_id, "kind": kind, "status": "queued",
+    job = {"_id": uuid4().hex, "survey_id": data.survey_id, "kind": kind, **context(survey), "image_ids": [image["_id"] for image in images], "status": "queued",
            "active": True, "total": len(specs), "done": 0, "failed": 0, "created_at": now()}
     revise(db, survey, lambda row: row.update(running_job=job["_id"]))
     try:
@@ -238,6 +248,8 @@ def submit(request, data, user, kind):
 
 @router.get("/fruit/models")
 def models(request: Request, check: bool = False, user=Depends(user_required)):
+    if check:
+        staff(user)
     try:
         return request.app.state.engine.models(check)
     except AnalysisError as error:
@@ -358,7 +370,7 @@ def verify(ident: str, data: Label, request: Request, user=Depends(user_required
         except ValueError:
             raise HTTPException(422, "Provide an observed readiness date in YYYY-MM-DD format.") from None
     request.app.state.db.labels.replace_one({"_id": ident + ":" + data.field},
-        {"_id": ident + ":" + data.field, "result_id": ident, "survey_id": row["survey_id"],
+        {"_id": ident + ":" + data.field, "result_id": ident, "survey_id": row["survey_id"], **context(row),
          "field": data.field, "value": data.label, "source": data.source, "verified_by": user["_id"], "at": now()},
         upsert=True)
     return {"saved": True}
@@ -367,6 +379,7 @@ def verify(ident: str, data: Label, request: Request, user=Depends(user_required
 @router.get("/fruit/evaluation/metrics")
 def metrics(request: Request, field: str = "research_classification", user=Depends(user_required)):
     from .surveys import scope
+    staff(user)
     if field not in LABELS:
         raise HTTPException(422, "Unknown evaluation task.")
     db = request.app.state.db
@@ -387,3 +400,22 @@ def metrics(request: Request, field: str = "research_classification", user=Depen
               "metrics": evaluate(items, labels, field),
               "timing": evaluate_harvest_time([item for item in items if item.fruit_intelligence.harvest_time], dates)}
               for (model, prompt, profile), items in grouped.items()]}
+
+
+class TreeVerification(BaseModel):
+    count: int = Field(ge=0)
+    notes: str = Field(min_length=3, max_length=3000)
+
+
+@router.put("/tree-count/results/{ident}/verification")
+def verify_tree(ident: str, data: TreeVerification, request: Request, user=Depends(user_required)):
+    role(user, "supervisor")
+    row = result_for(request, ident, "tree", user)
+    if not row.get("farm_id") or row.get("source") != "provider" or row["analysis_status"] != "completed" or row.get("record", {}).get("is_mock"):
+        raise HTTPException(422, "Only completed real tree analysis can be verified.")
+    if len(data.notes.strip()) < 3:
+        raise HTTPException(422, "Describe the field verification.")
+    entry = {"count": data.count, "notes": data.notes.strip(), "by": user["_id"], "at": now()}
+    request.app.state.db.results.update_one({"_id": ident}, {"$set": {"verification": entry},
+                                                           "$push": {"verification_history": entry}})
+    return {"saved": True}
