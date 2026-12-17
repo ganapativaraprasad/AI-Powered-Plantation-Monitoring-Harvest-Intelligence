@@ -179,9 +179,11 @@ def main():
             page.get_by_role("button", name="Send to manager").click()
             expect(page.get_by_text("Survey updated.",exact=True)).to_be_visible()
             page.get_by_role("link", name="Reports").click()
-            page.get_by_role("navigation", name="Main navigation").get_by_role("link", name="Model Performance").click()
-            expect(page.get_by_role("heading", name="Model Performance")).to_be_visible()
-            expect(page.get_by_text("Not evaluated", exact=True).first).to_be_visible()
+            expect(page.get_by_role("heading", name="Reports", exact=True)).to_be_visible()
+            page.get_by_role("button", name="Help", exact=True).click()
+            expect(page.locator('a[href="/performance"]')).to_have_count(0)
+            page.goto(root+"/performance")
+            expect(page).to_have_url(root+"/")
             page.get_by_role("button", name="Account", exact=True).click()
             page.get_by_role("button", name="Sign out").click()
             expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
@@ -232,7 +234,7 @@ def main():
             mobile.screenshot(path=args.screenshot_dir / "results-mobile.png")
             assert not errors,errors
             browser.close()
-        print("Browser passed: both logins, protected route, dashboards, area creation, upload and progress screens, review, decisions, plans, metrics and mobile navigation.")
+        print("Browser passed: both logins, protected route, dashboards, area creation, upload and progress screens, review, decisions, plans, removed performance route and mobile navigation.")
     finally:
         server.should_exit = True
         worker.join(12)

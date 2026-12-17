@@ -36,7 +36,6 @@ const messages: Record<string,string> = {
   "Search": "వెతకండి",
   "Help": "సహాయం",
   "Reports": "నివేదికలు",
-  "Model Performance": "మోడల్ పనితీరు",
   "Navigation language": "భాష",
   "Account": "ఖాతా",
   "Manager": "మేనేజర్",
