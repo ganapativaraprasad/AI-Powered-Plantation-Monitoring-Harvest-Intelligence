@@ -156,7 +156,7 @@ function DialogSearch({label,value,onChange,onPick,onSubmit,path,options,autoFoc
         aria-activedescendant={active?id+'-option-'+index:undefined}
         value={options?(open?filter:t(options.find(([key])=>key===value)?.[1]||'All')):value}
         onFocus={()=>{if(options)setOpen(true)}}
-        onClick={()=>{if(options)setOpen(true)}}
+        onClick={()=>setOpen(true)}
         onBlur={close}
         onChange={e=>{
           if(options)setFilter(e.target.value)
@@ -177,8 +177,7 @@ function DialogSearch({label,value,onChange,onPick,onSubmit,path,options,autoFoc
       <button type="button" className="icon-button" aria-label={t('Search options')+' · '+t(label)}
         onMouseDown={e=>e.preventDefault()} onClick={()=>{
           input.current?.focus()
-          if(open)close()
-          else setOpen(true)
+          setOpen(true)
         }}><Search size={16}/></button>
       {open&&<ScreenPopover className="dialog-options">
         <ul id={id+'-options'} role="listbox" aria-label={t(label)}>{hits.map((row,i)=><li id={id+'-option-'+i}
@@ -207,7 +206,10 @@ export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabl
     input.current?.setCustomValidity('');onChange(item);setText(item?.name||item?._id||'');setIndex(-1);setFocused(false)
   }
   function finish() {setModal(false);setFocused(false);window.requestAnimationFrame(()=>input.current?.focus())}
-  function open() {setModal(true);setSearch(text);setApplied(text);setOffset(0);setPick(undefined);setExtra({});setAppliedExtra({})}
+  function open() {
+    if(disabled||modal)return
+    setModal(true);setSearch(text);setApplied(text);setOffset(0);setPick(undefined);setExtra({});setAppliedExtra({})
+  }
   function applySearch(term=search,selection?:ValueRow) {
     setApplied(term);setAppliedExtra(extra);setOffset(0);setPick(selection)
   }
@@ -215,6 +217,8 @@ export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabl
   const suggestion=useData<Page<ValueRow>>(show?base+new URLSearchParams({...context,q:query,limit:'6'}):'',0,loadHelp)
   const results=useData<Page<ValueRow>>(modal?base+new URLSearchParams({...appliedExtra,...context,q:applied,offset:String(offset),limit:'10'}):'',0,loadHelp)
   const hits=suggestion.data?.items||[]
+  const entered=search.trim()
+  const selection=pick??(free&&entered?{_id:entered,name:entered}:undefined)
   useEffect(()=>{
     if(show&&hits[index])document.getElementById(id+'-'+index)?.scrollIntoView({block:'nearest'})
   },[show,hits[index]?._id,index,id])
@@ -224,16 +228,17 @@ export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabl
   if(kind==='farmer')columns.push({label:'Mobile Number',value:r=>r.mobile},{label:'Village',value:r=>r.village},{label:'District',value:r=>r.district})
   if(kind==='farm')columns.push({label:'Farmer Name',value:r=>r.farmer_name},{label:'Village',value:r=>r.village},{label:'Land Area',value:r=>fmt(r.land_area)+' '+t(r.land_unit||'')})
   if(['farmer','farm'].includes(kind))columns.push({label:'Status',value:r=>r.status&&<Badge value={r.status}/>})
-  return <div className="value-help"><label htmlFor={id}>{t(label)}{required&&' *'}</label><div className="value-input">
+  return <div className="value-help"><label htmlFor={id}>{t(label)}{required&&' *'}</label>
+  <div className="value-input" onClick={event=>{if(event.target===event.currentTarget)open()}}>
     <input ref={input} id={id} value={text} disabled={disabled} required={required} autoComplete="off" role="combobox" aria-autocomplete="list"
-      aria-expanded={show&&hits.length>0} aria-controls={show&&hits.length?id+'-options':undefined}
-      aria-activedescendant={show&&hits[index]?id+'-'+index:undefined} onFocus={()=>setFocused(true)} onBlur={()=>setFocused(false)}
+      aria-haspopup={show&&hits.length?'listbox':'dialog'} aria-expanded={modal||show&&hits.length>0} aria-controls={show&&hits.length?id+'-options':undefined}
+      aria-activedescendant={show&&hits[index]?id+'-'+index:undefined} onFocus={()=>setFocused(true)} onBlur={()=>setFocused(false)} onClick={open}
       onChange={e=>{setText(e.target.value);setFocused(true);setIndex(-1);onChange(free&&e.target.value?{_id:e.target.value,name:e.target.value}:null)}}
       onInvalid={e=>e.currentTarget.setCustomValidity(t('Select a value or fill in this field.'))}
       onInput={e=>e.currentTarget.setCustomValidity('')}
       onKeyDown={e=>{
         if(e.key==='Escape'&&modal){e.stopPropagation();return}
-        if(e.key==='F4'){e.preventDefault();open()}
+        if(e.key==='F4'||e.key==='Enter'&&!free&&!(show&&hits[index])){e.preventDefault();open()}
         else if(e.key==='Escape'){setFocused(false)}
         else if(show&&hits.length&&(e.key==='ArrowDown'||e.key==='ArrowUp')){e.preventDefault();setIndex(v=>e.key==='ArrowDown'?(v+1)%hits.length:v<=0?hits.length-1:v-1)}
         else if(e.key==='Enter'&&show&&hits[index]){e.preventDefault();choose(hits[index])}
@@ -244,11 +249,11 @@ export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabl
       onMouseDown={e=>e.preventDefault()} onClick={()=>choose(row)}>{displayOption(row)}</li>)}</ul></ScreenPopover>}
   </div>
   {modal&&<ModalDialog title={t('Value Help')+' · '+t(label)} onClose={finish} footer={<>
-    <button type="button" className="button" disabled={!pick} onClick={()=>{if(pick)choose(pick);finish()}}>{t('Select')}</button>
+    <button type="button" className="button" disabled={!selection} onClick={()=>{if(selection)choose(selection);finish()}}>{t(free&&!pick?'Use entered value':'Select')}</button>
     <button type="button" className="button secondary" onClick={finish}>{t('Cancel')}</button>
   </>}>
     <div className="filter-grid">
-      <DialogSearch label="Search" autoFocus value={search} onChange={setSearch} onSubmit={()=>applySearch()}
+      <DialogSearch label="Search" autoFocus value={search} onChange={term=>{setSearch(term);setPick(undefined)}} onSubmit={()=>applySearch()}
         path={base+new URLSearchParams({...extra,...context})} onPick={row=>{setSearch(row._id);applySearch(row._id,row)}}/>
       {['farmer','farm'].includes(kind)&&<>
         {(['district','village'] as const).map(field=><DialogSearch key={field}

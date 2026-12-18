@@ -166,7 +166,7 @@ export function AnalysisReportPanel({detail,kind,user,reload,summary=false}:{
   async function action(value:'save'|'approve'|'reject'|'recheck') {
     setBusy(true);setError('')
     try{
-      await api.post('/surveys/'+survey._id+'/reports/'+kind,{action:value,notes:manager?feedback:notes})
+      await api.post('/surveys/'+survey._id+'/reports/'+kind,{action:value,notes:manager?feedback:summary?report?.notes||'':notes})
       if(manager)setFeedback('')
       reload()
     }catch(err){setError(errorMessage(err))}

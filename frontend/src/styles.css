@@ -377,6 +377,8 @@ td strong { font-weight: 650; }
 .form { display: grid; gap: var(--space-3); }
 .form.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .form .button { justify-self: start; }
+.gemini-access-button { align-self: end; }
+.gemini-access-status { grid-column: 1 / -1; }
 label, .value-help {
   display: grid;
   gap: var(--space-1);
@@ -514,6 +516,7 @@ th[aria-sort] .sort-icon { color: var(--primary); }
 
 .value-input { position: relative; display: flex; align-items: center; gap: var(--space-1); }
 .value-input input { flex: 1; min-width: 0; }
+.value-input:not(.dialog-search) input:not(:disabled) { cursor: pointer; }
 .value-input .icon-button { flex: none; }
 /* Floating lists escape scroll containers and are positioned within the viewport. */
 .screen-popover {

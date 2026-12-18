@@ -304,9 +304,9 @@ function Findings({detail, canRun=false, reportControls}: {
       {treeStatus?.error&&<small>{treeStatus.error}</small>}
     </div>}
     {error&&<p className="alert" role="alert">{error}</p>}
-    {treeView?<AnalysisSection key={'tree'+(linkedTreeArchive||'')} kind="tree" results={treeResults} selected={selectedTree} archived={treeArchive} initialArchiveId={linkedTreeArchive}
+    {treeView?<AnalysisSection key={'tree-analysis-'+(linkedTreeArchive||'')} kind="tree" results={treeResults} selected={selectedTree} archived={treeArchive} initialArchiveId={linkedTreeArchive}
       images={survey.images} surveyId={survey._id} editable={editable} onSelect={id=>select('treeResult',id)}/>:
-      <AnalysisSection key={'fruit'+(linkedFruitArchive||'')} kind="fruit" results={fruitResults} selected={selectedFruit} archived={fruitArchive} initialArchiveId={linkedFruitArchive}
+      <AnalysisSection key={'fruit-analysis-'+(linkedFruitArchive||'')} kind="fruit" results={fruitResults} selected={selectedFruit} archived={fruitArchive} initialArchiveId={linkedFruitArchive}
         images={survey.images} surveyId={survey._id} editable={editable} onSelect={id=>select('fruitResult',id)}/>}
   </div>
 }
@@ -428,7 +428,7 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
         {!selectedModel&&<option value="" disabled>{catalog?t('Choose an available model'):t('Loading models…')}</option>}
         {choices.map(m=><option value={m.id} key={m.id} disabled={m.available===false}>{m.name}{m.available===false?' (unavailable)':''}</option>)}
       </select></label>
-      <button className="button secondary" disabled={availability==='Checking…'} onClick={async()=>{
+      <button className="button secondary gemini-access-button" disabled={availability===t('Checking…')} onClick={async()=>{
         setAvailability(t('Checking…'))
         try {
           const {data}=await api.get<ModelCatalog>('/fruit/models?check=true',{timeout:readTimeout})
@@ -437,7 +437,7 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
           setConfig(config=>({...config,model:allowed.has(config.model)?config.model:'',verification_model:config.verification_model&&allowed.has(config.verification_model)?config.verification_model:undefined}))
           setAvailability(data.default?allowed.size+t(' models listed for this project. Default: ')+data.default+'.':t('This project lists no supported fruit-analysis models.'))
         } catch(err) { setAvailability(errorMessage(err)) }
-      }}>{t("Check Gemini access")}</button>{availability&&<p className="muted" role="status">{availability}</p>}
+      }}>{t("Check Gemini access")}</button>{availability&&<p className="muted gemini-access-status" role="status">{availability}</p>}
       <label>{t("Fruit analysis depth")}<select value={config.profile||'Accuracy-focused'} onChange={e=>setConfig(c=>({...c,profile:e.target.value,thinking:e.target.value==='Standard'?'low':'high'}))}>
         <option value="Accuracy-focused">{t("Accuracy-focused - detailed assessment")}</option><option value="Standard">{t("Balanced - faster, targeted checks")}</option><option value="Deep Analysis">{t("Deep - more reasoning, slower")}</option></select></label>
       <label>{t("Analysis mode")}<select value={config.mode} onChange={e=>{setConfirmed(false);setConfig(c=>({...c,mode:e.target.value}))}}>
@@ -705,7 +705,7 @@ export function SurveyPage({user}: {user:User}) {
         <div><dt>{t("Supervisor")}</dt><dd>{s.supervisor_name}</dd></div><div><dt>{t("Survey date")}</dt><dd>{prettyDate(s.survey_date)}</dd></div><div><dt>{t("Images")}</dt><dd>{s.images.length} files</dd></div>
       </dl></Panel></div>:review&&farmer?<FarmerReview key={s._id} detail={data} reload={reload}/>:review?<ReviewStage key={s._id+current} detail={data} user={user} decision={current==='decision'} reload={reload}/>:
     <Findings key={s._id} detail={data} canRun={supervisor&&capture} reportControls={view=>s.farm_id&&
-      <AnalysisReportPanel key={view} kind={view==='tree'?'tree':'health'} detail={data} user={user} reload={reload} summary/>}/>}
+      <AnalysisReportPanel key={'report-'+view} kind={view==='tree'?'tree':'health'} detail={data} user={user} reload={reload} summary/>}/>}
     {s.history.length>0&&<details className="panel"><summary>{t("Survey history")}</summary><ul className="timeline">{s.history.map((h,i)=><li key={i}><strong>{label(h.action)}</strong> · {h.user} · {prettyDate(h.at)}{h.notes&&<p>{h.notes}</p>}</li>)}</ul></details>}
   </>
 }

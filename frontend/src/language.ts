@@ -801,6 +801,7 @@ const messages: Record<string,string> = {
   "Section ID": "విభాగ ఐడీ",
   "Section Name": "విభాగం పేరు",
   "Sections": "విభాగాలు",
+  "Use entered value": "నమోదు చేసిన విలువను వాడండి",
   "Select": "ఎంచుకోండి",
   "Select a farm from Value Help.": "ఎంపిక సహాయం ద్వారా తోటను ఎంచుకోండి.",
   "Select and copy the link.": "లింక్‌ను ఎంచుకుని కాపీ చేయండి.",
