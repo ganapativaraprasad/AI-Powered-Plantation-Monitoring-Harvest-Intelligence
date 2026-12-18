@@ -1,4 +1,5 @@
 """Saved farm analysis reports and their manager review queue."""
+from datetime import date
 from re import escape
 from typing import Literal
 
@@ -20,8 +21,14 @@ class ReportAction(BaseModel):
     notes: str = Field("", max_length=3000)
 
 
+class ReportDetails(BaseModel):
+    observed_on: date
+    notes: str = Field("", max_length=3000)
+
+
 class ReportSubmission(BaseModel):
     kinds: list[AnalysisReportKind] = Field(min_length=1, max_length=2)
+    details: dict[AnalysisReportKind, ReportDetails] = Field(default_factory=dict)
 
 
 def require_supervisor(survey, user):
@@ -38,11 +45,14 @@ def check_report(survey, kind):
     require_analysis_mode(survey, "tree" if kind == "tree" else "fruit")
 
 
-def submit_reports(db, survey, kinds, user):
+def submit_reports(db, survey, kinds, user, details=None):
     require_supervisor(survey, user)
     if survey.get("running_job"):
         raise HTTPException(409, "Wait for analysis to finish before saving or sending a report.")
     stamp = now()
+    details = details or {}
+    if not details.keys() <= set(kinds):
+        raise HTTPException(422, "Enter submission details only for selected reports.")
     previous = survey.get("reports", {})
     updates = {}
     for kind in dict.fromkeys(kinds):
@@ -52,7 +62,11 @@ def submit_reports(db, survey, kinds, user):
             continue
         if report.get("status") != "saved":
             raise HTTPException(409, "Save each selected analysis report before sending it for approval.")
-        updates[kind] = {**report, "status": "submitted", "submitted_at": stamp, "submitted_by": user["name"]}
+        report_details = details.get(kind)
+        updated = {**report, "status": "submitted", "submitted_at": stamp, "submitted_by": user["name"]}
+        if report_details:
+            updated.update(observed_on=report_details.observed_on.isoformat(), notes=report_details.notes.strip())
+        updates[kind] = updated
 
     if updates:
         def apply(row):
@@ -70,7 +84,7 @@ def submit_reports(db, survey, kinds, user):
 def submit_selected_reports(ident: str, data: ReportSubmission, request: Request,
                             user=Depends(user_required)):
     db = request.app.state.db
-    return submit_reports(db, get_survey(db, ident, user), data.kinds, user)
+    return submit_reports(db, get_survey(db, ident, user), data.kinds, user, data.details)
 
 
 def snapshot(db, survey, kind):

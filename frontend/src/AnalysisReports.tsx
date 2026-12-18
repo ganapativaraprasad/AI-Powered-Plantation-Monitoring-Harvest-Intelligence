@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { isAxiosError } from 'axios'
 import { api, errorMessage, type User } from './api'
 import { t } from './language'
 import { Badge, Empty, Header, label, Panel, Pending, prettyDate, useData } from './shared'
@@ -13,6 +14,7 @@ const statusLabels:[ReportStatus,string][]=[
 const kindOptions:[string,string][]=Object.entries(reportTitles)
 const reportStatus=(status:ReportStatus)=>statusLabels.find(([key])=>key===status)?.[1]||status
 type AnalysisKind = 'tree'|'health'
+type SubmissionDetails = {observed_on:string;notes:string}
 
 function supervisorCanSend(detail:SurveyDetail,user:User) {
   const {survey}=detail
@@ -28,6 +30,7 @@ function hasLiveResults(detail:SurveyDetail,kind:AnalysisKind) {
 export function ReportSubmissionPanel({detail,user,reload}:{detail:SurveyDetail;user:User;reload:()=>void}) {
   const {survey}=detail
   const [selected,setSelected]=useState<AnalysisKind[]>([])
+  const [details,setDetails]=useState<Partial<Record<AnalysisKind,SubmissionDetails>>>({})
   const [pending,setPending]=useState<AnalysisKind|'send'|null>(null)
   const [error,setError]=useState('')
   const [sent,setSent]=useState('')
@@ -36,6 +39,13 @@ export function ReportSubmissionPanel({detail,user,reload}:{detail:SurveyDetail;
   const ready=selected.filter(kind=>kinds.includes(kind)&&survey.reports?.[kind]?.status==='saved')
   const path='/surveys/'+survey._id
 
+  function fieldsFor(kind:AnalysisKind):SubmissionDetails {
+    const report=survey.reports?.[kind]
+    return details[kind]||{
+      observed_on:report?.observed_on||survey.survey_date,
+      notes:report?.notes||survey.field_observations||survey.notes||'',
+    }
+  }
   async function save(kind:AnalysisKind) {
     setPending(kind);setError('');setSent('')
     try {
@@ -45,19 +55,27 @@ export function ReportSubmissionPanel({detail,user,reload}:{detail:SurveyDetail;
     finally {setPending(null)}
   }
   async function submit() {
+    if(!eligible||!ready.length||pending!==null)return
     setPending('send');setError('');setSent('')
     try {
-      await api.post(path+'/report-submissions',{kinds:ready})
+      await api.post(path+'/report-submissions',{
+        kinds:ready,details:Object.fromEntries(ready.map(kind=>[kind,fieldsFor(kind)])),
+      })
       setSent(ready.length===2?'Both reports were sent for approval.':'Report sent for approval.')
       setSelected([])
       reload()
-    } catch(err) {setError(errorMessage(err));reload()}
+    } catch(err) {
+      const missingRoute=isAxiosError(err)&&err.response?.status===404&&err.response.data?.detail==='Not Found'
+      setError(missingRoute?t('This server has not loaded report submission yet. Restart FastAPI and try again.'):errorMessage(err))
+      reload()
+    }
     finally {setPending(null)}
   }
 
-  return <Panel title="Select reports to send" sub="Save each analysis, then select the reports to send to the manager.">
+  return <Panel title="Select reports to send" sub="Select saved reports and add field details before sending them to the manager.">
     {!supervisorCanSend(detail,user)&&<p className="callout">{t('The assigned supervisor sends reports after the survey is ready for review.')}</p>}
     {detail.job?.active&&<p className="callout">{t('Wait for analysis to finish before saving or sending a report.')}</p>}
+    <form className="form" onSubmit={event=>{event.preventDefault();void submit()}}>
     <div className="report-choices">
       {kinds.map(kind=>{
         const report=survey.reports?.[kind]
@@ -65,6 +83,7 @@ export function ReportSubmissionPanel({detail,user,reload}:{detail:SurveyDetail;
         const canSave=eligible&&live&&(!report||report.status==='recheck')
         const choiceReady=report?.status==='saved'
         const view=kind==='tree'?'tree':'fruit'
+        const fields=fieldsFor(kind)
         return <section className="report-choice" key={kind}>
           <div className="row-between">
             <label className="check">
@@ -79,6 +98,13 @@ export function ReportSubmissionPanel({detail,user,reload}:{detail:SurveyDetail;
             {kind==='tree'&&<> · {t('Tree Count')} {fmt(report.total_count)}</>}
           </p>}
           {report?.manager_notes&&<p className="callout">{t('Manager note ·')} {report.manager_notes}</p>}
+          {ready.includes(kind)&&<fieldset className="report-details" disabled={pending!==null||!eligible}>
+            <legend>{t('Report details')}</legend>
+            <label>{t('Observation date')}<input type="date" required value={fields.observed_on}
+              onChange={event=>setDetails({...details,[kind]:{...fields,observed_on:event.target.value}})}/></label>
+            <label>{t('Field observations')}<textarea rows={3} maxLength={3000} value={fields.notes}
+              onChange={event=>setDetails({...details,[kind]:{...fields,notes:event.target.value}})}/></label>
+          </fieldset>}
           <div className="actions">
             {canSave&&<button type="button" className="button secondary" disabled={pending!==null}
               onClick={()=>void save(kind)}>{t(report?'Update saved report':'Save analysis')}</button>}
@@ -91,9 +117,10 @@ export function ReportSubmissionPanel({detail,user,reload}:{detail:SurveyDetail;
       })}
     </div>
     <div className="actions">
-      <button type="button" className="button" disabled={!eligible||!ready.length||pending!==null}
-        onClick={()=>void submit()}>{t(ready.length===2?'Send both reports':ready.length===1?'Send selected report':'Send to Manager for Approval')}</button>
+      <button type="submit" className="button" disabled={!eligible||!ready.length||pending!==null}>
+        {t(ready.length===2?'Send both reports':ready.length===1?'Send selected report':'Send to Manager for Approval')}</button>
     </div>
+    </form>
     {error&&<p className="alert" role="alert">{error}</p>}
     {sent&&<p className="callout" role="status">{t(sent)}</p>}
   </Panel>
@@ -176,6 +203,7 @@ function ReportEvidence({report,surveyId,kind}:{report:AnalysisReport;surveyId:s
   return <>
     <Facts items={[
       ['Saved by',report.saved_by],['Images analyzed',(report.images_count??0)+' / '+(report.images_uploaded??0)],
+      ['Observation date',prettyDate(report.observed_on)],
       ...(kind==='tree'?[['Total trees across images',fmt(report.total_count)] as [string,string]]:[]),
       ['Report notes',report.notes||'—'],
     ]}/>

@@ -5,7 +5,7 @@ export type AnalysisMode = 'tree'|'fruit'|'both'
 export type ReportKind = 'tree'|'health'|'harvest'
 export type ReportStatus = 'saved'|'submitted'|'approved'|'rejected'|'recheck'
 export type AnalysisReport = {
-  status:ReportStatus; saved_at:string; saved_by:string; notes:string; manager_notes?:string;
+  status:ReportStatus; saved_at:string; saved_by:string; notes:string; manager_notes?:string; observed_on?:string;
   images_count?:number; images_uploaded?:number; total_count?:number; proposed_date?:string; candidate_ids?:string[];
   items?:{result_id:string;images:string[];count?:number;species?:Record<string,number>;verified_oil_palm?:number;
     findings?:{condition?:string;validated_maturity?:string;harvest_disposition?:string}[]}[];
