@@ -5,15 +5,12 @@ import { Link } from 'react-router-dom'
 import { ArrowRight, LocateFixed, MapPin, Search, Upload } from 'lucide-react'
 import { api, errorMessage, readTimeout, type User } from './api'
 import { t } from './language'
-import { Badge, Header, Panel, Pending, useData } from './shared'
+import { Badge, Empty, Header, Panel, Pending, useData } from './shared'
 import { Facts, fmt, type Farm, type Page } from './farmers/tables'
 import PlaceSearch, { type MapPlace } from './PlaceSearch'
 import './survey-areas.css'
 
-type Polygon = {type:'Polygon'; coordinates:[number,number][][]}
-type Land = Pick<Farm,'_id'|'name'|'farmer_id'|'farmer_name'|'latitude'|'longitude'|'state'|'district'|'mandal'|'village'|'land_area'|'land_unit'|'crop_type'|'status'> & {
-  boundary?:Polygon; boundary_source?:string; boundary_version?:number
-}
+type Land = Pick<Farm,'_id'|'name'|'farmer_id'|'farmer_name'|'latitude'|'longitude'|'state'|'district'|'mandal'|'village'|'land_area'|'land_unit'|'crop_type'|'status'|'boundary'|'boundary_source'|'boundary_version'>
 type Selection = {kind:'land'; id:string} | {kind:'region'; name:string; ids:string[]}
 const empty:Land[]=[]
 const colors=['#167050','#875526','#4756a3','#0d6b86','#883f70','#606d23']
@@ -52,7 +49,9 @@ function textNode(value:string) {
   return el
 }
 
-function LandMap({lands,selection,onSelect,language}:{lands:Land[];selection:Selection|null;onSelect:(value:Selection|null)=>void;language:string}) {
+function LandMap({lands,selection,onSelect,language,singleFarm=false}:{
+  lands:Land[];selection:Selection|null;onSelect:(value:Selection|null)=>void;language:string;singleFarm?:boolean
+}) {
   const container=useRef<HTMLDivElement>(null)
   const instance=useRef<L.Map|null>(null)
   const placeMarker=useRef<L.Marker|null>(null)
@@ -65,9 +64,9 @@ function LandMap({lands,selection,onSelect,language}:{lands:Land[];selection:Sel
   const fit=useCallback(()=>{
     removePlace()
     const box=bounds(lands)
-    if(box.isValid())instance.current?.fitBounds(box,{padding:[35,35],maxZoom:12,animate:false})
+    if(box.isValid())instance.current?.fitBounds(box,{padding:[35,35],maxZoom:singleFarm?17:12,animate:false})
     else instance.current?.setView([16.75,81.5],9,{animate:false})
-  },[lands,removePlace])
+  },[lands,removePlace,singleFarm])
   function showPlace(place:MapPlace) {
     const map=instance.current
     if(!map)return
@@ -122,7 +121,7 @@ function LandMap({lands,selection,onSelect,language}:{lands:Land[];selection:Sel
     for(const row of lands){
       const point=position(row)
       if(!point)continue
-      if(zoom<14){
+      if(!singleFarm&&zoom<14){
         const key=JSON.stringify(zoom<10?[row.state,row.district]:[row.state,row.district,row.mandal,row.village])
         const group=groups.get(key)||[]
         group.push(row);groups.set(key,group)
@@ -131,7 +130,7 @@ function LandMap({lands,selection,onSelect,language}:{lands:Land[];selection:Sel
       const selected=selection?.kind==='land'&&selection.id===row._id
       const color=ownerColor(row.farmer_id)
       const choose=()=>onSelect({kind:'land',id:row._id})
-      const label=row.farmer_name+' · '+row.name
+      const label=singleFarm?row.name:row.farmer_name+' · '+row.name
       const rings=outline(row)
       if(rings.length){
         const parcel=L.polygon(rings,{color,weight:selected?4:2,fillOpacity:selected ? 0.49 : 0.31})
@@ -154,11 +153,11 @@ function LandMap({lands,selection,onSelect,language}:{lands:Land[];selection:Sel
         .on('click',()=>onSelect({kind:'region',name,ids:group.map(r=>r._id)})).addTo(layers)
     }
     return ()=>{layers.remove()}
-  },[lands,zoom,selection,onSelect,language])
+  },[lands,zoom,selection,onSelect,language,singleFarm])
   return <div className="land-map-frame">
     <div className="land-map" ref={container} role="region" aria-label={t('Land map')}/>
     <button className="map-fit" onClick={fit} title={t('Fit mapped lands')} aria-label={t('Fit mapped lands')}><LocateFixed size={18}/></button>
-    <PlaceSearch onSelect={showPlace}/>
+    {!singleFarm&&<PlaceSearch onSelect={showPlace}/>}
     {tileError&&<span className="tile-notice" role="status">{t('Base map tiles unavailable')}</span>}
   </div>
 }
@@ -199,6 +198,15 @@ function LandDetails({land,user,reload}:{land:Land;user:User;reload:()=>void}) {
 }
 function coverage(row:Land) {
   return row.boundary_source==='demo'?'Illustrative demo boundary':row.boundary?'Parcel boundary':position(row)?'GPS point':'Location missing'
+}
+
+export function FarmLandMap({farm}:{farm:Farm}) {
+  const lands=useMemo(()=>[farm],[farm])
+  const [selection,setSelection]=useState<Selection|null>(null)
+  return <Panel title="Land map" sub={fmt(farm.land_area)+' '+t(farm.land_unit)+' · '+t(coverage(farm))}>
+    {position(farm)?<LandMap lands={lands} selection={selection} onSelect={setSelection} language={document.documentElement.lang} singleFarm/>
+      :<Empty>{t('Location missing')}</Empty>}
+  </Panel>
 }
 export default function SurveyAreas({user}:{user:User}) {
   const {data,error,reload}=useData<Land[]>('/survey-lands',0,loadLands)

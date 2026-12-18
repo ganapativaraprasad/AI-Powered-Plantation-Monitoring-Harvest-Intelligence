@@ -3,7 +3,7 @@ import argparse
 from datetime import date, timedelta
 from getpass import getpass
 
-from .auth import passwords
+from .auth import DEMO_FARMER_USERNAMES, passwords
 from .database import connect, now, prepare
 from .ownership import DEFAULT_ORG
 from .seed_demo_boundaries import DEMO_PARCELS
@@ -56,6 +56,22 @@ def seed_farmers(db):
                 "created_at": stamp, "created_by": "demo-supervisor",
                 "history": [{"action": "create", "at": stamp, "user_id": "demo-supervisor"}],
             }}, upsert=True)
+
+
+def seed_farmer_logins(db):
+    for number, username in enumerate(DEMO_FARMER_USERNAMES, 1):
+        ident = f"FRM-DEMO-{number:03d}"
+        farmer = db.farmers.find_one({"_id": ident, "organization_id": DEFAULT_ORG,
+                                      "source": "demo_seed", "status": "active"})
+        if not farmer:
+            continue
+        db.users.update_one({"_id": ident, "role": "farmer", "organization_id": DEFAULT_ORG}, {
+            "$setOnInsert": {"email": farmer["email"], "name": farmer["name"], "language": farmer["language"]},
+            "$set": {"username": username, "password_hash": passwords.hash(DEMO_PASSWORD),
+                     "active": True, "demo_farmer": True},
+            "$unset": {"invitation_hash": "", "invitation_expires": ""},
+        }, upsert=True)
+        db.sessions.delete_many({"user_id": ident})
 
 
 def seed(db, supervisor_password=DEMO_PASSWORD, manager_password=DEMO_PASSWORD):
@@ -114,10 +130,13 @@ def seed(db, supervisor_password=DEMO_PASSWORD, manager_password=DEMO_PASSWORD):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--custom-passwords", action="store_true", help="Prompt for distinct demo passwords.")
+    parser.add_argument("--farmer-logins", action="store_true", help="Seed only the demo farmers, farms and farmer logins.")
     args = parser.parse_args()
     settings = Settings()
     if settings.environment != "development":
         raise SystemExit("Demo seeding is available in development only.")
+    if args.farmer_logins and args.custom_passwords:
+        parser.error("--custom-passwords applies to the staff demo accounts.")
     demo_passwords = ()
     if args.custom_passwords:
         demo_passwords = tuple(getpass(f"Choose the {role} demo password (5+ characters): ")
@@ -127,9 +146,12 @@ def main():
     with connect(settings) as client:
         db = client[settings.database]
         prepare(db)
-        seed(db, *demo_passwords)
+        if not args.farmer_logins:
+            seed(db, *demo_passwords)
         seed_farmers(db)
-    print("Seeded demo accounts, surveys, farmers and farms.")
+        seed_farmer_logins(db)
+    print("Seeded demo farmers, farms and farmer logins." if args.farmer_logins
+          else "Seeded demo accounts, surveys, farmers and farms.")
 
 
 if __name__ == "__main__":

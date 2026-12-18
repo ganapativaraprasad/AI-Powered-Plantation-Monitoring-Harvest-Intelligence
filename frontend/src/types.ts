@@ -1,9 +1,19 @@
 export type Area = { _id: string; name: string; region: string; farm: string; sections: string[];
   supervisor_id: string; supervisor_name: string; source: string; flight_plan?: { altitude_m: number; duration_min: number; image_type: string } }
 export type ImageRecord = { _id: string; name: string; view: 'top' | 'close'; captured_on?: string; bytes: number }
+export type AnalysisMode = 'tree'|'fruit'|'both'
+export type ReportKind = 'tree'|'health'|'harvest'
+export type ReportStatus = 'saved'|'submitted'|'approved'|'rejected'|'recheck'
+export type AnalysisReport = {
+  status:ReportStatus; saved_at:string; saved_by:string; notes:string; manager_notes?:string;
+  images_count?:number; images_uploaded?:number; total_count?:number; proposed_date?:string; candidate_ids?:string[];
+  items?:{result_id:string;images:string[];count?:number;species?:Record<string,number>;verified_oil_palm?:number;
+    findings?:{condition?:string;validated_maturity?:string;harvest_disposition?:string}[]}[];
+}
 export type Survey = { _id: string; area_id: string; area_name: string; section: string; survey_date: string; state: string;
   source: string; farmer_id?: string; farmer_name?: string; farm_id?: string; farm_name?: string; section_id?: string; created_by?: string; author_role?: string; manager_id?: string; field_observations?: string; supervisor_notes?: string; supervisor_id: string; supervisor_name: string; images: ImageRecord[]; notes: string; manager_notes?: string;
   review: { notes?: string; candidate_ids?: string[]; proposed_date?: string };
+  analysis_mode?:AnalysisMode; reports?:Partial<Record<ReportKind,AnalysisReport>>;
   plan?: { approved_date: string; progress: string; actual_date?: string; quantity?: number; unit?: string }; history: { action: string; notes: string; user: string; at: string }[] }
 export type Timing = { status?: string; broad_horizon?: string; estimated_days_min?: number | null; estimated_days_max?: number; harvest_window_start?: string;
   harvest_window_end?: string; suggested_harvest_date?: string; recommended_reinspection_date?: string; harvest_estimation_limitations?: string[]; conditional_on_attachment?: boolean }
@@ -18,7 +28,8 @@ export type FruitRecord = { seconds?: number; filename?: string; serving_model?:
 export type Result = { _id: string; kind: 'fruit'|'tree'; source: string; image_ids: string[]; analysis_status: string; error?: string; created_at?: string;
   record?: FruitRecord & { is_mock?: boolean; model_version?: string; total_tree_count?: number; annotated_image_url?: string;
     tree_counts_by_type?: Record<string,number>; partial_tree_count?: number; uncertain_detection_count?: number } }
-export type Candidate = {id: string; label: string; maturity: string; readiness: string; source: string}
-export type Job = { _id: string; kind: string; status: string; total: number; done: number; failed: number; active: boolean; tree_stage?: string }
+export type Candidate = {id: string; result_id: string; label: string; maturity: string; readiness: string; source: string}
+export type Job = { _id: string; kind: string; status: string; total: number; done: number; failed: number; active: boolean; tree_stage?: string;
+  phase?:'tree'|'fruit'; tree_status?:string; fruit_status?:string }
 export type SurveyDetail = {survey: Survey; results: Result[]; candidates: Candidate[]; job?: Job }
-export type Notice = { _id: string; survey_id: string; message: string; subject?:string; status?:string; read: boolean; created_at: string }
+export type Notice = { _id: string; survey_id: string; message: string; subject?:string; status?:string; report_kind?:ReportKind; read: boolean; created_at: string }

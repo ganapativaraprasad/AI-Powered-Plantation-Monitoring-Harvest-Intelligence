@@ -41,7 +41,7 @@ Once MongoDB is running, create the demo accounts and sample surveys from the re
 .\.venv\Scripts\python.exe -m backend.app.seed
 ```
 
-This loads three assigned areas, four sample surveys, three fictional farmers, four mapped demo farms, and demo fruit and tree-count results. Rerun the seed when you want to restore the demo credentials. It resets both demo passwords and signs out both accounts. Add `--custom-passwords` to the seed command to choose two distinct demo passwords of at least 5 characters.
+This loads three assigned areas, four sample surveys, three fictional farmers, four mapped demo farms, and demo fruit and tree-count results. Rerunning the seed resets the demo passwords and signs out the demo accounts. Add `--custom-passwords` to choose separate Supervisor and Manager demo passwords. Use `--farmer-logins` to set up just the demo farmers, farms, and farmer logins.
 
 ## Start the servers
 
@@ -79,8 +79,11 @@ Use these accounts in local development after running the seed command.
 | --- | --- | --- | --- |
 | Supervisor | `supervisor` | `supervisor@plantation.local` | `12345` |
 | Manager | `manager` | `manager@plantation.local` | `12345` |
+| Farmer (Lakshmi) | `farmer` | `farmer1@example.invalid` | `12345` |
+| Farmer (Ravi) | `farmer2` | `farmer2@example.invalid` | `12345` |
+| Farmer (Meera) | `farmer3` | `farmer3@example.invalid` | `12345` |
 
-Enter either the username or the email in the sign-in form. To upload as a Supervisor, open **Upload Images**, select the farmer, select one of their farms, then choose **Continue to upload**. Register the farmer and farm under **Farmers** first if needed. Uploaded images appear in the farm’s **Images** tab. The Manager can review submissions and make harvest decisions. To create a Farmer login, sign in as the Supervisor and generate an activation link from the farmer's profile. See the [Farmer management guide](docs/FARMER_MANAGEMENT.md).
+Enter the username or email in the sign-in form. Farmers can also use their Farmer ID. To upload as a Supervisor, open **Upload Images**, select the farmer, select one of their farms, then choose **Continue to upload**. Register the farmer and farm under **Farmers** first if needed. Uploaded images appear in the farm’s **Images** tab. The Manager can review submissions and make harvest decisions. For a newly registered farmer, generate an activation link from the farmer's profile so they can choose a username and password. See the [Farmer management guide](docs/FARMER_MANAGEMENT.md).
 
 ## Local settings
 

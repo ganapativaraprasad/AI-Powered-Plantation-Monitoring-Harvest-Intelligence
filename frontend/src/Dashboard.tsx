@@ -1,17 +1,19 @@
-import { ValueHelp } from './farmers/tables'
+import { Facts, ValueHelp } from './farmers/tables'
 import { t } from './language'
 import { isAxiosError } from 'axios'
 import { useState } from 'react'
 import { ArrowDownRight, BarChart3, CalendarDays, Camera, ChevronRight, ClipboardCheck, Layers, MapPin, ShoppingBasket, Sprout, TriangleAlert, Users } from 'lucide-react'
-import { Link, Navigate, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, readTimeout, type User } from './api'
-import { Badge, Empty, Header, LinkButton, MetricCards, Panel, Pending, label, prettyDate, today, useData } from './shared'
+import { Badge, Empty, Header, LinkButton, MetricCards, Panel, Pending, RecordDialog, RecordTableRow, label, prettyDate, today, useData } from './shared'
 import type { Area, Survey } from './types'
 
 function SurveyRows({rows, dest, action}: {rows: Survey[]; dest?: string; action: string}) {
+  const navigate=useNavigate()
+  const path=(row:Survey)=>'/surveys/'+row._id+(dest?'/'+dest:'')
   return rows.length ? <div className="table-wrap"><table><thead><tr><th>{t("Area / section")}</th><th>{t("Supervisor")}</th><th>{t("Survey date")}</th><th>{t("Status")}</th><th><span className="sr">{t("Open")}</span></th></tr></thead><tbody>
-    {rows.map(s => <tr key={s._id}><td><strong>{s.area_name}</strong><small>{[s.farmer_name,s.section].filter(Boolean).join(' · ')}{s.source==='seeded'?' · Demo':''}</small></td><td>{s.supervisor_name}</td>
-      <td>{prettyDate(s.survey_date)}</td><td><Badge value={s.state}/></td><td><Link className="table-link" to={'/surveys/'+s._id+(dest?'/'+dest:'')}>{t(action)} <ArrowDownRight size={15}/></Link></td></tr>)}
+    {rows.map(s => <RecordTableRow key={s._id} onOpen={()=>navigate(path(s))}><td><strong>{s.area_name}</strong><small>{[s.farmer_name,s.section].filter(Boolean).join(' · ')}{s.source==='seeded'?' · Demo':''}</small></td><td>{s.supervisor_name}</td>
+      <td>{prettyDate(s.survey_date)}</td><td><Badge value={s.state}/></td><td><Link className="table-link" to={path(s)}>{t(action)} <ArrowDownRight size={15}/></Link></td></RecordTableRow>)}
   </tbody></table></div> : <Empty>{t("No surveys match this view.")}</Empty>
 }
 type AreaSnapshot = {
@@ -61,6 +63,8 @@ function fruitStatus(snapshot?: AreaSnapshot) {
 }
 
 export function Dashboard({user, telugu}: {user: User; telugu: boolean}) {
+  const navigate=useNavigate()
+  const [selectedArea,setSelectedArea]=useState<Area>()
   const {data: areas, error, reload: reloadAreas} = useData<Area[]>('/areas')
   const {data, error: overviewError, reload: reloadOverview} = useData<Overview>('/overview?survey_date='+today(),0,loadOverview)
   const manager = user.role==='manager'
@@ -94,25 +98,36 @@ export function Dashboard({user, telugu}: {user: User; telugu: boolean}) {
     ]}/>
     <div className={'dashboard-grid overview-grid '+(manager?'manager-overview':'')}>
       {manager?<Panel title={t("Area Summary")}>{areas.length?<div className="table-wrap"><table><thead><tr><th>{t("Area")}</th><th>{t("Fruit Check")}</th><th>{t("Harvest Status")}</th></tr></thead><tbody>
-        {areas.map(area=>{const snapshot=latest.get(area._id);const fruit=fruitStatus(snapshot);return <tr key={area._id}><td>{area.name}</td><td>{fruit?.condition?<Badge value={fruit.condition}/>: '—'}</td><td>{snapshot?<Badge value={snapshot.state}/>:'—'}</td></tr>})}</tbody></table></div>:<Empty>{t("No assigned areas.")}</Empty>}</Panel>:
+        {areas.map(area=>{const snapshot=latest.get(area._id);const fruit=fruitStatus(snapshot);return <RecordTableRow key={area._id} onOpen={()=>setSelectedArea(area)}>
+          <td><button type="button" className="text-button" onClick={()=>setSelectedArea(area)}>{area.name}</button></td>
+          <td>{fruit?.condition?<Badge value={fruit.condition}/>: '—'}</td><td>{snapshot?<Badge value={snapshot.state}/>:'—'}</td></RecordTableRow>})}</tbody></table></div>:<Empty>{t("No assigned areas.")}</Empty>}</Panel>:
       <Panel title={t("Today’s Work")}><div className="work-list">{work.map(({icon:Icon,text,to})=><Link key={to} to={to}><span className="work-icon"><Icon size={19}/></span><div>{text}</div><ChevronRight size={17}/></Link>)}</div></Panel>}
       {manager?<Panel title={t("Pending Decisions")}>{data.pending.length?<div className="table-wrap"><table><thead><tr><th>{t("Area")}</th><th>{t("Selected Bunches")}</th><th>{t("Proposed Date")}</th><th>{t("Status")}</th></tr></thead><tbody>
-        {data.pending.map(s=><tr key={s._id}><td><Link to={'/surveys/'+s._id+'/decision'}>{s.area_name}</Link></td><td>{s.review?.candidate_ids?.length??0}</td><td>{prettyDate(s.review?.proposed_date)}</td><td><Badge value="pending"/></td></tr>)}</tbody></table></div>:<Empty>{t("No requests are waiting.")}</Empty>}</Panel>:
+        {data.pending.map(s=><RecordTableRow key={s._id} onOpen={()=>navigate('/surveys/'+s._id+'/decision')}>
+          <td><Link to={'/surveys/'+s._id+'/decision'}>{s.area_name}</Link></td><td>{s.review?.candidate_ids?.length??0}</td><td>{prettyDate(s.review?.proposed_date)}</td><td><Badge value="pending"/></td></RecordTableRow>)}</tbody></table></div>:<Empty>{t("No requests are waiting.")}</Empty>}</Panel>:
       <Panel title={t("Area Status")}>
         {areas.length?<div className="table-wrap"><table className="area-status"><thead><tr><th>{t("Area")}</th><th>{t("Tree Count")}</th><th>{t("Tree Health")}</th><th>{t("Fruit Check")}</th><th>{t("Ready for Harvest")}</th></tr></thead><tbody>
-          {areas.map(area=>{const snapshot=latest.get(area._id);const fruit=fruitStatus(snapshot);return <tr key={area._id}>
-            <td>{snapshot?<Link to={'/surveys/'+snapshot.survey_id}>{area.name}</Link>:area.name}</td>
+          {areas.map(area=>{const snapshot=latest.get(area._id);const fruit=fruitStatus(snapshot);return <RecordTableRow key={area._id}
+            onOpen={()=>snapshot?navigate('/surveys/'+snapshot.survey_id):setSelectedArea(area)}>
+            <td>{snapshot?<Link to={'/surveys/'+snapshot.survey_id}>{area.name}</Link>:
+              <button type="button" className="text-button" onClick={()=>setSelectedArea(area)}>{area.name}</button>}</td>
             <td>{snapshot?.tree_count?.toLocaleString('en-IN')??'—'}{snapshot?.tree_is_mock&&<small>{t("Demo")}</small>}</td>
             <td title={t("Tree health is unavailable")}>—</td><td>{fruit?.condition?<Badge value={fruit.condition}/>:'—'}</td>
             <td>{fruit?<Badge value={fruit.readiness==='ready'?'yes':fruit.readiness==='not_ready'?'no':fruit.readiness}/>:'—'}</td>
-          </tr>})}
+          </RecordTableRow>})}
         </tbody></table></div>:<Empty>{t("No assigned areas.")}</Empty>}
       </Panel>}
     </div>
+    {selectedArea&&<RecordDialog title={selectedArea.name} onClose={()=>setSelectedArea(undefined)}>
+      <Facts items={ [['Farm',selectedArea.farm],['Supervisor',selectedArea.supervisor_name],
+        ['Sections',selectedArea.sections.join(', ')]] }/>
+      {latest.get(selectedArea._id)&&<Link to={'/surveys/'+latest.get(selectedArea._id)?.survey_id}>{t('View Survey')}</Link>}
+    </RecordDialog>}
   </>
 }
 
 export function Areas() {
+  const navigate=useNavigate()
   const {data,error,reload}=useData<Area[]>('/areas')
   const {data: requests}=useData<SurveyPageData>('/surveys?limit=100&state=submitted')
   const [supervisor,setSupervisor]=useState('')
@@ -139,8 +154,9 @@ export function Areas() {
             if(!rows.length)return null
             const count=requests&&requests.total<=requests.items.length?requests.items.filter(item=>rows.some(row=>row._id===item.area_id)).length:'—'
             const query=new URLSearchParams({supervisor:id,...(area?{area}:{})})
-            return <tr key={id}><td><span className="table-link"><Users size={16}/>{name}</span></td><td>{rows.map(item=>item.name).join(', ')}</td><td>{count}</td>
-              <td><Link className="table-link" to={'/reviews?'+query}>{t("View areas")}</Link></td></tr>
+            const path='/reviews?'+query
+            return <RecordTableRow key={id} onOpen={()=>navigate(path)}><td><span className="table-link"><Users size={16}/>{name}</span></td><td>{rows.map(item=>item.name).join(', ')}</td><td>{count}</td>
+              <td><Link className="table-link" to={path}>{t("View areas")}</Link></td></RecordTableRow>
           })}
         </tbody></table></div>:<Empty>{t("No land areas have been assigned.")}</Empty>}
       </Panel>
@@ -168,6 +184,7 @@ const queueSteps: Partial<Record<Queue,string>> = {
 }
 
 export function SurveyList({kind}: {kind: Queue}) {
+  const navigate=useNavigate()
   const [params,setParams]=useSearchParams()
   const area=params.get('area')||''
   const query=params.get('q')||''
@@ -232,7 +249,10 @@ export function SurveyList({kind}: {kind: Queue}) {
     ]:[{icon:ClipboardCheck,name:'Awaiting Decision',value:data.total,tone:'green'}]}/>}
     <div className={plans?'dashboard-grid plan-grid':undefined}><Panel title={copy.panel}>
       {!data||error?<Pending error={error} retry={reload}/>:!data.items.length?<Empty>{t(copy.empty)}</Empty>:plans?<div className="table-wrap"><table><thead><tr><th>{t("Area / section")}</th><th>{t("Selected bunches")}</th><th>{t("Harvest date")}</th><th>{t("Supervisor")}</th><th>{t("Execution")}</th><th>{t("Action")}</th></tr></thead><tbody>
-        {data.items.map(survey=><tr key={survey._id}><td>{survey.area_name} / {survey.section}</td><td>{survey.review?.candidate_ids?.length??0}</td><td>{prettyDate(survey.plan?.approved_date)}</td><td>{survey.supervisor_name}</td><td><Badge value={survey.plan?.progress||'not_started'}/></td><td><Link to={'/surveys/'+survey._id+'/decision'} className="table-link">{copy.action}</Link></td></tr>)}
+        {data.items.map(survey=><RecordTableRow key={survey._id} onOpen={()=>navigate('/surveys/'+survey._id+'/decision')}>
+          <td>{survey.area_name} / {survey.section}</td><td>{survey.review?.candidate_ids?.length??0}</td><td>{prettyDate(survey.plan?.approved_date)}</td>
+          <td>{survey.supervisor_name}</td><td><Badge value={survey.plan?.progress||'not_started'}/></td>
+          <td><Link to={'/surveys/'+survey._id+'/decision'} className="table-link">{copy.action}</Link></td></RecordTableRow>)}
       </tbody></table></div>:<SurveyRows rows={data.items} dest={queueSteps[kind]} action={copy.action}/>}
       {data&&(page>0||data.total>25)&&<div className="queue-pagination"><span>{t("Page")} {page+1} of {Math.max(1,Math.ceil(data.total/25))}</span>
         <button className="button secondary" disabled={!page} onClick={()=>filter('page',String(page-1))}>{t("Previous")}</button>

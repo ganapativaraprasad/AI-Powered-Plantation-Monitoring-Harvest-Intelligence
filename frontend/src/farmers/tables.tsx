@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, ListFilter, Search } from 'lucide-react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams, type To } from 'react-router-dom'
 import { t } from '../language'
 import { api, readTimeout } from '../api'
-import { Badge, Empty, Pending, useData } from '../shared'
+import { Badge, Empty, Pending, RecordTableRow, useData } from '../shared'
 import type { ImageRecord, Result, Survey } from '../types'
 
 export type Page<T> = { items: T[]; total: number }
@@ -11,12 +11,13 @@ export type RecordRow = { _id: string }
 export type Filters = Record<string, string>
 export type Farmer = RecordRow & {name:string; mobile:string; email:string; language:string; state:string; district:string;
   mandal:string; village:string; address:string; postal_code:string; status:string; registered_name:string; registered_by:string;
-  registered_date:string; updated_at:string; updated_by:string; account_active:boolean; photo_id?:string;
+  registered_date:string; updated_at:string; updated_by:string; account_active:boolean; username?:string; photo_id?:string;
   farm_count:number; land_acres:number; last_actual_date?:string; days_since?:number}
 export type Section = RecordRow & {name:string; area?:number; status:string}
 export type Farm = RecordRow & {name:string; farmer_id:string; farmer_name:string; state:string; district:string; mandal:string;
   village:string; land_area:number; land_unit:string; crop_type:string; plantation_type:string; planted?:string;
   estimated_count?:number; latitude?:number; longitude?:number; description?:string; status:string; sections:Section[];
+  boundary?:{type:'Polygon';coordinates:[number,number][][]}; boundary_source?:string; boundary_version?:number;
   last_survey_date?:string; last_actual_date?:string; days_since?:number; verified_count?:{count:number}}
 export type Summary = {farms:number; active_farms:number; land_acres:number; completed_count:number; last_actual_date?:string;
   verified_count?:{count:number; survey_id:string}; surveys:number; active_surveys:number; pending_supervisor:number;
@@ -48,7 +49,11 @@ export function Indicators({items}:{items:[string,ReactNode][]}) {
   return <div className="registry-indicators">{items.map(([key,value])=><div key={key}><span>{t(key)}</span><strong>{value??'—'}</strong></div>)}</div>
 }
 
-export function Table<T extends RecordRow>({columns,items,onSort,sort,direction}:{columns:Column<T>[];items:T[];onSort?:(key:string)=>void;sort?:string;direction?:string}) {
+export function Table<T extends RecordRow>({columns,items,onSort,sort,direction,rowTo,rowState,onOpenRow}:{
+  columns:Column<T>[];items:T[];onSort?:(key:string)=>void;sort?:string;direction?:string;
+  rowTo?:(row:T)=>To;rowState?:unknown;onOpenRow?:(row:T)=>void
+}) {
+  const navigate=useNavigate()
   if(!items.length)return <Empty>{t('No matching records.')}</Empty>
   return <div className="table-wrap registry-table" role="region" aria-label={t('Results table')} tabIndex={0}><table><thead><tr>{columns.map(({label,key,numeric})=>{
     const active=Boolean(onSort && key && key===sort)
@@ -59,7 +64,9 @@ export function Table<T extends RecordRow>({columns,items,onSort,sort,direction}
       </button>:t(label)}
     </th>
   })}</tr></thead>
-    <tbody>{items.map(row=><tr key={row._id}>{columns.map(({label,value,numeric})=><td key={label} className={numeric?'number':''}>{value(row)}</td>)}</tr>)}</tbody></table></div>
+    <tbody>{items.map(row=><RecordTableRow key={row._id} onOpen={rowTo?()=>navigate(rowTo(row),{state:rowState}):onOpenRow?()=>onOpenRow(row):undefined}>
+      {columns.map(({label,value,numeric})=><td key={label} className={numeric?'number':''}>{value(row)}</td>)}
+    </RecordTableRow>)}</tbody></table></div>
 }
 
 export function Pager({total,offset,limit,change,sizes=true}:{total:number;offset:number;limit:number;change:(offset:number,limit:number)=>void;sizes?:boolean}) {
@@ -250,7 +257,7 @@ export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabl
     </div>
     <div className="actions"><button type="button" className="button" onClick={()=>applySearch()}>{t('Go')}</button>
       <button type="button" className="button secondary" onClick={()=>{setSearch('');setApplied('');setExtra({});setAppliedExtra({});setPick(undefined);setOffset(0)}}>{t('Clear')}</button></div>
-    {results.error||!results.data?<Pending error={results.error} retry={results.reload}/>:<><Table items={results.data.items} columns={columns}/><Pager total={results.data.total} offset={offset} limit={10} change={setOffset} sizes={false}/></>}
+    {results.error||!results.data?<Pending error={results.error} retry={results.reload}/>:<><Table items={results.data.items} columns={columns} onOpenRow={setPick}/><Pager total={results.data.total} offset={offset} limit={10} change={setOffset} sizes={false}/></>}
     <div className="actions"><button type="button" className="button" disabled={!pick} onClick={()=>{if(pick)choose(pick);finish()}}>{t('Select')}</button><button type="button" className="button secondary" onClick={finish}>{t('Cancel')}</button></div>
   </dialog>}
   </div>

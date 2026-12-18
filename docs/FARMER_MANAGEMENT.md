@@ -1,6 +1,6 @@
 # Farmer management
 
-The Supervisor opens **Farmers → Create Farmer**, registers farm details and sections, and can then generate a private activation link from the farmer's profile. A new farmer signs in with their email or Farmer ID. A registration can exist without an activated login. A farm can have more than one section and every registered farm belongs to one farmer.
+The Supervisor opens **Farmers → Create Farmer**, registers farm details and sections, and can then generate a private activation link from the farmer's profile. On activation, the farmer chooses a username and password. They can then sign in with their username, email, or Farmer ID. A registration can exist without an activated login. A farm can have more than one section and every registered farm belongs to one farmer.
 
 ## Permissions and screens
 
@@ -26,7 +26,7 @@ A registered GPS coordinate appears as a point. To add a parcel outline, the ass
 
 Use **Search for a place** on the map to look up a town, address, or landmark. Enter a query such as `Palakollu, Andhra Pradesh`, press **Search**, and choose a result to zoom to its location. Enter coordinates as `latitude, longitude` to jump directly to a point. **Fit mapped lands** returns the map to the farms in the current list.
 
-Place names are searched with [Photon](https://github.com/komoot/photon) using OpenStreetMap data. The public endpoint supports occasional demo searches. Set `VITE_PLACE_SEARCH_URL` in `frontend/.env` to your Photon API URL for a dedicated service and restart Vite. The seed creates fictional farmer profiles with illustrative boundaries and sections. Farmer sign-in is enabled through the usual activation flow.
+Place names are searched with [Photon](https://github.com/komoot/photon) using OpenStreetMap data. The public endpoint supports occasional demo searches. Set `VITE_PLACE_SEARCH_URL` in `frontend/.env` to your Photon API URL for a dedicated service and restart Vite. The seed creates fictional farmer profiles with illustrative boundaries and sections. The local demo logins are `farmer`, `farmer2`, and `farmer3`, each with password `12345`.
 
 ## Migration
 

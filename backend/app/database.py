@@ -15,6 +15,7 @@ def connect(settings):
 
 def prepare(db):
     db.users.create_index("email", unique=True)
+    db.users.create_index("username", unique=True, sparse=True)
     db.sessions.create_index("expires", expireAfterSeconds=0)
     db.areas.create_index([("supervisor_id", 1), ("manager_id", 1)])
     for field in ("supervisor_id", "manager_id"):
