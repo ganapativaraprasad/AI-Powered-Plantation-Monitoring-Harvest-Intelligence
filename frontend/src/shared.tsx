@@ -1,9 +1,10 @@
 import { t, isTelugu } from './language'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, ArrowRight, Inbox, LoaderCircle, type LucideIcon } from 'lucide-react'
 import { api, errorMessage, readTimeout } from './api'
 import type { ImageRecord } from './types'
+import { ModalDialog } from './popups'
 
 export const label = (x?: string | null) => x ? t(x.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())) : t('Unknown')
 const teDate = new Intl.DateTimeFormat('te-IN',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})
@@ -81,19 +82,9 @@ export function RecordTableRow({children,onOpen}:{children:ReactNode;onOpen?:()=
 }
 
 export function RecordDialog({title,onClose,children}:{title:string;onClose:()=>void;children:ReactNode}) {
-  const dialog=useRef<HTMLDialogElement>(null)
-  const id=useId()
-  useEffect(()=>{
-    const element=dialog.current
-    element?.showModal()
-    return ()=>element?.close()
-  },[])
-  return <dialog className="value-dialog record-dialog" ref={dialog} aria-labelledby={id}
-    onCancel={event=>{event.preventDefault();onClose()}}>
-    <h2 id={id}>{t(title)}</h2>
-    {children}
-    <div className="actions"><button type="button" className="button secondary" onClick={onClose}>{t('Close details')}</button></div>
-  </dialog>
+  return <ModalDialog title={title} className="record-dialog" onClose={onClose} footer={
+    <button type="button" className="button secondary" onClick={onClose}>{t('Close details')}</button>
+  }>{children}</ModalDialog>
 }
 
 export function Thumb({survey, image}: {survey: string; image: ImageRecord}) {

@@ -661,6 +661,7 @@ const messages: Record<string,string> = {
   "Capture date to": "చిత్రం తీసిన తేదీ వరకు",
   "Check your notifications for feedback or harvest decisions.": "అభిప్రాయాలు లేదా కోత నిర్ణయాల కోసం మీ సూచనలు చూడండి.",
   "Clear": "తొలగించండి",
+  "Close dialog": "మూసివేయండి",
   "Close details": "వివరాలు మూసివేయండి",
   "Close form": "ఫారమ్ మూసివేయండి",
   "Confirm Password": "పాస్‌వర్డ్‌ను నిర్ధారించండి",

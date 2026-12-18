@@ -8,6 +8,7 @@ import { SurveyPage } from './Survey'
 import { AnalysisReports, reportPath, reportTitles } from './AnalysisReports'
 import { Empty, Header, Panel, Pending, label, prettyDate, useData } from './shared'
 import type { Notice } from './types'
+import { ScreenPopover } from './popups'
 
 const SurveyAreas = lazy(() => import('./SurveyAreas'))
 const registry = () => import('./farmers/Directory')
@@ -112,10 +113,10 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
       <div className="top-actions" onKeyDown={event=>{if(event.key==='Escape')setMenu(null)}}>
         <Link className="icon-button notice-trigger" to="/notifications" aria-label={t("Notifications")}><Bell size={17}/>{notices.data?.some(n=>!n.read)&&<i/>}</Link>
         {!farmer&&<div className="top-menu"><button type="button" className="icon-button" title={t("Help")} aria-label={t("Help")} aria-expanded={menu==='help'} onClick={()=>setMenu(menu==='help'?null:'help')}><CircleHelp size={17}/></button>
-          {menu==='help'&&<div className="top-popover"><Link to="/history">{t("Reports")}</Link></div>}</div>}
+          {menu==='help'&&<ScreenPopover className="top-popover" matchAnchor={false} onDismiss={()=>setMenu(null)}><Link to="/history">{t("Reports")}</Link></ScreenPopover>}</div>}
         <div className="language-options" aria-label={t("Navigation language")}><button className="language" aria-pressed={!telugu} onClick={()=>chooseLanguage(false)}>English</button><button className="language" aria-pressed={telugu} onClick={()=>chooseLanguage(true)}>తెలుగు</button></div>
         <div className="top-menu"><button type="button" className="role-button" aria-label={t("Account")} aria-expanded={menu==='account'} onClick={()=>setMenu(menu==='account'?null:'account')}><UserRound size={15}/><span>{farmer?t('Farmer'):manager?t('Manager'):t('Supervisor')}</span><ChevronDown size={13}/></button>
-          {menu==='account'&&<div className="top-popover"><strong>{user.name}</strong><button onClick={()=>{void signout().catch(err=>setError(errorMessage(err)))}}><LogOut size={15}/>{t("Sign out")}</button></div>}</div>
+          {menu==='account'&&<ScreenPopover className="top-popover" matchAnchor={false} onDismiss={()=>setMenu(null)}><strong>{user.name}</strong><button onClick={()=>{void signout().catch(err=>setError(errorMessage(err)))}}><LogOut size={15}/>{t("Sign out")}</button></ScreenPopover>}</div>
       </div>
     </header>
     {drawer&&<button className="scrim" onClick={()=>setDrawer(false)} aria-label={t("Close navigation")}/>}
@@ -123,9 +124,8 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
       <button className="icon-button side-close" aria-label={t("Close navigation")} onClick={()=>setDrawer(false)}><X size={20}/></button>
       <nav aria-label={t("Main navigation")}>
         <small className="nav-caption">{t("Field work")}</small>{nav.map(([word,translation,to,Icon])=><NavLink end={to==='/'} to={to} key={to} className={({isActive})=>isActive||detailNav===to?'active':undefined} aria-current={detailNav===to?'page':undefined}><Icon size={16}/>{telugu?translation:word}</NavLink>)}
-        <small className="nav-caption">{t("Records")}</small>
-        <NavLink to="/analysis-reports"><FileText size={16}/>{t('Analysis Reports')}</NavLink>
-        {!farmer&&<NavLink to="/history"><FileText size={16}/>{telugu?'నివేదికలు':t('Reports')}</NavLink>}
+        {!farmer&&<><small className="nav-caption">{t("Records")}</small>
+          <NavLink to="/history"><FileText size={16}/>{telugu?'నివేదికలు':t('Reports')}</NavLink></>}
       </nav>
     </aside>
     <div className="workspace">

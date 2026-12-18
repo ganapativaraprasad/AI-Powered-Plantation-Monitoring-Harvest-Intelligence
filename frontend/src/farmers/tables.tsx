@@ -5,6 +5,7 @@ import { t } from '../language'
 import { api, readTimeout } from '../api'
 import { Badge, Empty, Pending, RecordTableRow, useData } from '../shared'
 import type { ImageRecord, Result, Survey } from '../types'
+import { ModalDialog, ScreenPopover } from '../popups'
 
 export type Page<T> = { items: T[]; total: number }
 export type RecordRow = { _id: string }
@@ -179,13 +180,13 @@ function DialogSearch({label,value,onChange,onPick,onSubmit,path,options,autoFoc
           if(open)close()
           else setOpen(true)
         }}><Search size={16}/></button>
-      {open&&<div className="dialog-options">
+      {open&&<ScreenPopover className="dialog-options">
         <ul id={id+'-options'} role="listbox" aria-label={t(label)}>{hits.map((row,i)=><li id={id+'-option-'+i}
           role="option" aria-selected={index===i} key={row._id} onMouseDown={e=>e.preventDefault()} onClick={()=>choose(row)}>
           {options?row.name:displayOption(row)}
         </li>)}</ul>
         {!hits.length&&<p role="status">{request&&remote.error?t(remote.error):t(options||(request&&remote.data)?'No matching records.':'Loading…')}</p>}
-      </div>}
+      </ScreenPopover>}
     </div>
   </div>
 }
@@ -194,7 +195,6 @@ export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabl
   label:string;kind:string;value:Selected|null;onChange:(value:Selected|null)=>void;context?:Filters;disabled?:boolean;free?:boolean;required?:boolean}) {
   const id=useId()
   const input=useRef<HTMLInputElement>(null)
-  const dialog=useRef<HTMLDialogElement>(null)
   const [text,setText]=useState(value?.name||value?._id||'')
   const [focused,setFocused]=useState(false),[index,setIndex]=useState(-1),[query,setQuery]=useState('')
   const [modal,setModal]=useState(false),[search,setSearch]=useState(''),[applied,setApplied]=useState('')
@@ -202,7 +202,6 @@ export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabl
   const [offset,setOffset]=useState(0),[pick,setPick]=useState<ValueRow>()
   useEffect(()=>{if(!focused)setText(value?.name||value?._id||'')},[value?._id,value?.name,focused])
   useEffect(()=>{const timer=window.setTimeout(()=>setQuery(text.trim()),250);return()=>clearTimeout(timer)},[text])
-  useEffect(()=>{if(modal)dialog.current?.showModal()},[modal])
   const base='/value-help/'+kind+'?'
   function choose(item:ValueRow|null) {
     input.current?.setCustomValidity('');onChange(item);setText(item?.name||item?._id||'');setIndex(-1);setFocused(false)
@@ -216,6 +215,9 @@ export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabl
   const suggestion=useData<Page<ValueRow>>(show?base+new URLSearchParams({...context,q:query,limit:'6'}):'',0,loadHelp)
   const results=useData<Page<ValueRow>>(modal?base+new URLSearchParams({...appliedExtra,...context,q:applied,offset:String(offset),limit:'10'}):'',0,loadHelp)
   const hits=suggestion.data?.items||[]
+  useEffect(()=>{
+    if(show&&hits[index])document.getElementById(id+'-'+index)?.scrollIntoView({block:'nearest'})
+  },[show,hits[index]?._id,index,id])
   const idLabel=kind==='farmer'?'Farmer ID':kind==='farm'?'Farm ID':'ID'
   const nameLabel=kind==='farmer'?'Farmer Name':kind==='farm'?'Farm Name':'Name'
   const columns:Column<ValueRow>[]=[{label:idLabel,value:r=><label className="check"><input type="radio" name={id} checked={pick?._id===r._id} onChange={()=>setPick(r)}/><span>{r._id}</span></label>},{label:nameLabel,value:r=>r.name}]
@@ -238,11 +240,13 @@ export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabl
       }}/>
     {text&&<button type="button" className="icon-button" aria-label={t('Clear')+' '+t(label)} onClick={()=>choose(null)}>×</button>}
     <button type="button" className="icon-button" disabled={disabled} aria-label={t('Value Help')+' · '+t(label)} onClick={open}><Search size={17}/></button>
-    {show&&hits.length>0&&<ul id={id+'-options'} role="listbox">{hits.map((row,i)=><li id={id+'-'+i} role="option" aria-selected={i===index} key={row._id}
-      onMouseDown={e=>e.preventDefault()} onClick={()=>choose(row)}>{displayOption(row)}</li>)}</ul>}
+    {show&&hits.length>0&&<ScreenPopover><ul id={id+'-options'} role="listbox">{hits.map((row,i)=><li id={id+'-'+i} role="option" aria-selected={i===index} key={row._id}
+      onMouseDown={e=>e.preventDefault()} onClick={()=>choose(row)}>{displayOption(row)}</li>)}</ul></ScreenPopover>}
   </div>
-  {modal&&<dialog ref={dialog} className="value-dialog" onCancel={e=>{e.preventDefault();finish()}} aria-labelledby={id+'-title'}>
-    <h2 id={id+'-title'}>{t('Value Help')} · {t(label)}</h2>
+  {modal&&<ModalDialog title={t('Value Help')+' · '+t(label)} onClose={finish} footer={<>
+    <button type="button" className="button" disabled={!pick} onClick={()=>{if(pick)choose(pick);finish()}}>{t('Select')}</button>
+    <button type="button" className="button secondary" onClick={finish}>{t('Cancel')}</button>
+  </>}>
     <div className="filter-grid">
       <DialogSearch label="Search" autoFocus value={search} onChange={setSearch} onSubmit={()=>applySearch()}
         path={base+new URLSearchParams({...extra,...context})} onPick={row=>{setSearch(row._id);applySearch(row._id,row)}}/>
@@ -258,8 +262,7 @@ export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabl
     <div className="actions"><button type="button" className="button" onClick={()=>applySearch()}>{t('Go')}</button>
       <button type="button" className="button secondary" onClick={()=>{setSearch('');setApplied('');setExtra({});setAppliedExtra({});setPick(undefined);setOffset(0)}}>{t('Clear')}</button></div>
     {results.error||!results.data?<Pending error={results.error} retry={results.reload}/>:<><Table items={results.data.items} columns={columns} onOpenRow={setPick}/><Pager total={results.data.total} offset={offset} limit={10} change={setOffset} sizes={false}/></>}
-    <div className="actions"><button type="button" className="button" disabled={!pick} onClick={()=>{if(pick)choose(pick);finish()}}>{t('Select')}</button><button type="button" className="button secondary" onClick={finish}>{t('Cancel')}</button></div>
-  </dialog>}
+  </ModalDialog>}
   </div>
 }
 

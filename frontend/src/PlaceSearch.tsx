@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { MapPin, Search } from 'lucide-react'
 import { t } from './language'
+import { ScreenPopover } from './popups'
 
 export type MapPlace = {
   name: string
@@ -129,6 +130,7 @@ export default function PlaceSearch({ onSelect }: { onSelect: (place: MapPlace) 
         <Search size={16} aria-hidden="true"/> {t('Search')}
       </button>
     </form>
+    {state.status !== 'idle' && <ScreenPopover className="place-result-popover" onDismiss={dismiss}>
     {state.status === 'results' ? <ul className="place-results" aria-label={t('Place results')}>
       {state.places.map(place => <li key={JSON.stringify([place.name, place.address, place.point])}>
         <button type="button" onClick={() => { onSelect(place); dismiss(); input.current?.focus() }}>
@@ -136,6 +138,7 @@ export default function PlaceSearch({ onSelect }: { onSelect: (place: MapPlace) 
           <span><strong>{place.name}</strong>{place.address && <small>{place.address}</small>}</span>
         </button>
       </li>)}
-    </ul> : state.status !== 'idle' && <p className="place-notice" role="status">{t(notices[state.status])}</p>}
+    </ul> : <p className="place-notice" role="status">{t(notices[state.status])}</p>}
+    </ScreenPopover>}
   </div>
 }

@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Plus, RefreshCw, UserRound } from 'lucide-react'
 import { api, errorMessage, type User } from '../api'
 import { t } from '../language'
+import { useConfirm } from '../popups'
 import { Badge, Header, LinkButton, Panel, Pending, prettyDate, useData } from '../shared'
 import { activeOptions, Bread, Facts, FilterBar, FilterInput, fmt, Indicators, Locations, Pager, Table, useTable, ValueHelp,
   type Farm, type Farmer, type FarmerDetail, type Filters, type Page, type Selected } from './tables'
@@ -175,17 +176,25 @@ export function useDirtyForm() {
   const [fieldErrors,setFieldErrors]=useState<Filters>({})
   const locked=useRef(false)
   const navigate=useNavigate()
+  const confirm=useConfirm()
   useEffect(()=>{
     if(!dirty)return
+    let confirmedClick=false
     function unload(e:BeforeUnloadEvent){e.preventDefault();e.returnValue=''}
     function click(e:MouseEvent){
-      if(e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return
-      const link=(e.target as HTMLElement).closest?.('a[href]')
-      if(link&&!link.hasAttribute('target')&&!window.confirm(t('Discard unsaved changes?'))){e.preventDefault();e.stopPropagation()}
+      if(confirmedClick||e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return
+      const link=(e.target as HTMLElement).closest?.('a[href]') as HTMLAnchorElement|null
+      if(!link||link.hasAttribute('target'))return
+      e.preventDefault();e.stopPropagation()
+      void confirm(t('Discard unsaved changes?')).then(approved=>{
+        if(!approved||!link.isConnected)return
+        confirmedClick=true
+        try{link.click()}finally{confirmedClick=false}
+      })
     }
     window.addEventListener('beforeunload',unload);document.addEventListener('click',click,true)
     return()=>{window.removeEventListener('beforeunload',unload);document.removeEventListener('click',click,true)}
-  },[dirty])
+  },[dirty,confirm])
   async function submit(e:FormEvent<HTMLFormElement>,save:(form:FormData,submitter:string)=>Promise<void>) {
     e.preventDefault()
     if(locked.current)return
@@ -202,7 +211,7 @@ export function useDirtyForm() {
     }
     finally{locked.current=false;setBusy(false)}
   }
-  return {busy,error,dirty,fieldErrors,changed:()=>setDirty(true),submit,cancel:(to:string)=>{if(!dirty||window.confirm(t('Discard unsaved changes?')))navigate(to)}}
+  return {busy,error,dirty,fieldErrors,changed:()=>setDirty(true),submit,cancel:async(to:string)=>{if(!dirty||await confirm(t('Discard unsaved changes?')))navigate(to)}}
 }
 
 export function FormActions({form,back,children,submitLabel="Save",disabled=false}:{form:ReturnType<typeof useDirtyForm>;back:string;children?:ReactNode;submitLabel?:string;disabled?:boolean}) {
