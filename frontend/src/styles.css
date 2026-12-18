@@ -647,6 +647,7 @@ details { margin-block: var(--space-3); }
 summary { padding-block: var(--space-1); color: var(--primary); font-weight: 650; cursor: pointer; overflow-wrap: anywhere; }
 details[open] > summary { margin-bottom: var(--space-2); }
 .bunch-details, .finding details, .results-grid details { border-top: 1px solid var(--table-line); padding-top: var(--space-2); }
+.fruit-health-summary { margin: var(--space-3) 0; }
 .results-grid .muted, .field-guide + .results-grid details p { margin-top: var(--space-3); font-size: var(--text-ui); }
 .tree-result { display: grid; gap: var(--space-2); color: var(--sub); }
 .tree-result img.thumb { width: min(100%, 36rem); height: auto; max-height: 27rem; object-fit: contain; object-position: left; }
