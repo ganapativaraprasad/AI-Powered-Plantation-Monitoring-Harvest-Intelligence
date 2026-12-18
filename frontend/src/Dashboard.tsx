@@ -174,7 +174,7 @@ const queueCopy = {
   reports: {title:'Reports',intro:'Search and open your survey records.',panel:'Survey Records',empty:'No surveys match these filters.',action:'Open'},
   uploads: {title:'Resume a survey',intro:'Resume a survey to add top-view or close-view images.',panel:'Open Surveys',empty:'There are no draft surveys to upload. Start a survey to add images.',action:'Open upload'},
   results: {title:'AI Analysis Results',intro:'Open a survey to inspect its images, fruit findings and harvest assessment.',panel:'Analysis Surveys',empty:'No surveys match these filters.',action:'View results'},
-  'review-send': {title:'Review & Send to Manager',intro:'Verify the fruit evidence, add notes and submit the harvest request.',panel:'Supervisor Review Queue',empty:'No draft surveys are waiting for review.',action:'Open review'},
+  'review-send': {title:'Review & Send to Manager',intro:'Choose Tree Count, Fruit Health, or both. Review harvest requests separately.',panel:'Supervisor Review Queue',empty:'No surveys are waiting for review.',action:'Open review'},
   reviews: {title:'Survey Reviews',intro:'Inspect the evidence and notes submitted by your supervisors.',panel:'Submitted Surveys',empty:'There are no survey reviews waiting for you.',action:'Open review'},
   decisions: {title:'Harvest Decisions',intro:'Approve, return for recheck, or reject a submitted request.',panel:'Pending Harvest Requests',empty:'There are no harvest requests waiting for a decision.',action:'Open decision'},
   plans: {title:'Approved Harvest Plans',intro:'See approved harvest work and follow progress.',panel:'Approved Work List',empty:'No approved harvest plans match these filters.',action:'Open plan'},
@@ -199,6 +199,7 @@ export function SurveyList({kind}: {kind: Queue}) {
   const {data: areas,error: areasError,reload: reloadAreas}=useData<Area[]>('/areas')
   const search=new URLSearchParams({limit:'25',offset:String(page*25)})
   if(kind==='uploads')search.set('for_upload','true')
+  if(kind==='review-send')search.set('for_review','true')
   if(status)search.set('state',status)
   if(area)search.set('area',area)
   if(query)search.set('q',query)

@@ -8,7 +8,7 @@ import { api, errorMessage, readTimeout, type User } from './api'
 import { Badge, Empty, Header, MetricCards, Panel, Pending, RecordDialog, RecordTableRow, Thumb, isEditable, label, prettyDate, useData } from './shared'
 import type { Area, Candidate, FruitRecord, ImageRecord, Job, Result, SurveyDetail } from './types'
 import { SectionMap } from './Dashboard'
-import { AnalysisReportPanel, reportPath, reportTitles, SavedHarvestReport } from './AnalysisReports'
+import { AnalysisReportPanel, ReportSubmissionPanel, reportPath, reportTitles, SavedHarvestReport } from './AnalysisReports'
 
 type ModelCatalog = {default: string | null; configured_default?: string; models: {id:string; name:string; available?: boolean | null}[]}
 type Config = {profile?: string; thinking?: string; model: string; mode: string; customization: string; verify: boolean; verification_model?: string; crop_mode: string; roi?: number[]; isolate_roi?: boolean; harvest_context?: Record<string,unknown>}
@@ -600,7 +600,7 @@ function FarmerReview({detail,reload}:{detail:SurveyDetail;reload:()=>void}) {
   </Panel>
 }
 
-function ReturnTreeEvidence({detail,user,reload}:{detail:SurveyDetail;user:User;reload:()=>void}) {
+function ReturnFarmerEvidence({detail,user,reload}:{detail:SurveyDetail;user:User;reload:()=>void}) {
   const [notes,setNotes]=useState('')
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
@@ -638,7 +638,10 @@ export function SurveyPage({user}: {user:User}) {
   const capture=assignedAuthor&&Boolean(s.farmer_id&&s.farm_id)
   if(!(capture?['upload','progress','results','review','report']:farmer?['results','report']:supervisor?['results','review','report']:['results','review','decision','report']).includes(current))return <Navigate to={path+'/results'} replace/>
   const treeEnabled=s.analysis_mode!=='fruit', fruitEnabled=s.analysis_mode!=='tree'
-  if(!fruitEnabled&&(current==='decision'||current==='review'&&!farmer))return <Navigate to={reportPath(s._id,'tree')} replace/>
+  const supervisorReview=supervisor&&current==='review'&&Boolean(s.farm_id)
+  const harvestReview=fruitEnabled&&params.get('task')==='harvest'
+  const showReportSelection=supervisorReview&&!harvestReview
+  if(!fruitEnabled&&(current==='decision'||current==='review'&&!farmer&&!supervisorReview))return <Navigate to={reportPath(s._id,'tree')} replace/>
   const requestedKind=params.get('kind')
   const reportKind=!fruitEnabled?'tree':requestedKind==='harvest'?'harvest':!treeEnabled||requestedKind==='health'?'health':'tree'
   const tabs=capture?[['upload','Upload images'],['progress','Analysis progress'],['results','AI results'],['review',farmer?'Submit for Supervisor Verification':'Review & send']]:
@@ -648,11 +651,12 @@ export function SurveyPage({user}: {user:User}) {
   const descriptions: Record<string,string>={upload:s.analysis_mode==='tree'?'Overhead images for tree counting.':
       s.analysis_mode==='fruit'?'Oil palm fruit photos for Gemini assessment.':'Upload top-view and close-view images for one survey.',
     progress:'Follow the image checks for this survey.',results:'Review the findings from your uploaded images.',
-    review:supervisor?t('Check the findings, add notes, and send the harvest request for approval.'):t('Review the survey results sent by the supervisor.'),
+    review:showReportSelection?t('Choose which analyses to send for approval.'):supervisor?
+      t('Check the findings, add notes, and send the harvest request for approval.'):t('Review the survey results sent by the supervisor.'),
     decision:'Review the harvest request and record the decision.'}
   const tree=data.results.find(result=>result.kind==='tree'&&liveResult(result)&&result.analysis_status==='completed')
   const percent=job?.total?Math.round(100*job.done/job.total):0
-  const review=current==='review'||current==='decision'&&!supervisor
+  const review=(current==='review'&&!showReportSelection)||(current==='decision'&&!supervisor)
   return <>
     <Header title={titles[current]||titles.results} intro={descriptions[current]||descriptions.results} action={<Badge value={s.state}/>}/>
     <div className="survey-context"><Link className="table-link" to={destination}><ArrowLeft size={15}/> {t("Surveys")}</Link><span>{s.farmer_name&&s.farmer_name+' · '}{s.farm_id?<Link to={'/farms/'+s.farm_id}>{s.farm_name||s.area_name}</Link>:s.area_name}{s.section&&' · '+s.section} · {prettyDate(s.survey_date)}</span></div>
@@ -662,6 +666,10 @@ export function SurveyPage({user}: {user:User}) {
     {s.source==='seeded'&&<p className="callout">{t("Demonstration survey")}</p>}
     {s.manager_notes&&supervisor&&<p className="callout">{t("Manager note ·")} {s.manager_notes}</p>}
     <nav className="tabs workflow-tabs" aria-label={t("Survey workflow")}>{tabs.map(([stepKey,name])=><NavLink className={current===stepKey?'active':''} key={stepKey} to={path+'/'+stepKey}>{t(name)}</NavLink>)}</nav>
+    {supervisorReview&&fruitEnabled&&<nav className="tabs workflow-tabs" aria-label={t('Review type')}>
+      <Link className={!harvestReview?'active':undefined} aria-current={!harvestReview?'page':undefined} to={path+'/review'}>{t('Analysis reports')}</Link>
+      <Link className={harvestReview?'active':undefined} aria-current={harvestReview?'page':undefined} to={path+'/review?task=harvest'}>{t('Harvest request')}</Link>
+    </nav>}
     {review&&<MetricCards items={[
       {icon:MapPin,name:'Area',value:s.area_name},
       {icon:CalendarDays,name:s.plan&&current==='decision'?t('Harvest Date'):current==='decision'?t('Proposed Date'):t('Survey Date'),value:prettyDate(current==='decision'?(s.plan?.approved_date||s.review.proposed_date):s.survey_date)},
@@ -670,11 +678,13 @@ export function SurveyPage({user}: {user:User}) {
     ]}/>}
     {current==='report'?<>
       <div className="actions">{(['tree','health','harvest'] as const).filter(kind=>
-        kind==='tree'?s.analysis_mode!=='fruit':s.analysis_mode!=='tree'
+        kind==='tree'?treeEnabled:fruitEnabled
       ).map(kind=><Link className="button secondary" key={kind} to={reportPath(s._id,kind,user.role==='manager')}>{t(reportTitles[kind])}</Link>)}</div>
       {reportKind==='harvest'?<SavedHarvestReport detail={data} user={user}/>:
         <AnalysisReportPanel key={s._id+reportKind} detail={data} kind={reportKind} user={user} reload={reload}/>}
-      {supervisor&&s.analysis_mode==='tree'&&s.state==='supervisor_review'&&<ReturnTreeEvidence detail={data} user={user} reload={reload}/>}
+    </>:showReportSelection?<>
+      <ReportSubmissionPanel key={s._id} detail={data} user={user} reload={reload}/>
+      {s.state==='supervisor_review'&&<ReturnFarmerEvidence key={s._id} detail={data} user={user} reload={reload}/>}
     </>:current==='upload'&&capture?<UploadStage key={s._id} detail={data} reload={reload} farmer={farmer}/>:
     current==='progress'&&capture?<div className="dashboard-grid plan-grid"><Panel title={t("Image Checks")}>
       {job?<div className="progress-card"><div className="progress-icon">{job.kind==='tree'?<Sprout size={29}/>:<Camera size={29}/>}</div>

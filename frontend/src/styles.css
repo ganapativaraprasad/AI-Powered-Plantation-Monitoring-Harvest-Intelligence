@@ -344,6 +344,11 @@ tbody tr:last-child td { border-bottom: 0; }
 tbody tr:hover, tbody tr:focus-within { background: #f4f8fe; }
 .record-row { cursor: pointer; }
 .record-dialog img { max-width: 100%; max-height: 55vh; object-fit: contain; }
+.report-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: var(--space-3); }
+.report-choice { min-width: 0; border: 1px solid var(--line); padding: var(--space-3); border-radius: var(--radius); }
+.report-choice .row-between { flex-wrap: wrap; gap: var(--space-2); }
+.report-choice .check { margin: 0; }
+.report-choices + .actions { margin-top: var(--space-3); }
 .table-link { display: inline-flex; align-items: center; gap: var(--space-1); font-weight: 650; }
 .table-link svg { flex: none; width: .875rem; height: .875rem; }
 td small { margin-top: .125rem; }
