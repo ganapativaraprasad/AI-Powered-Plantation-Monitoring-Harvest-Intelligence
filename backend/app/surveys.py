@@ -182,7 +182,7 @@ def overview(request: Request, survey_date: date, user=Depends(user_required)):
 @router.get("/surveys")
 def surveys(request: Request, state: str | None = None, area: str | None = None, supervisor: str | None = None,
             farmer_id: str | None = None, farm_id: str | None = None,
-            for_upload: bool = False, q: str | None = Query(None, max_length=100), offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100), user=Depends(user_required)):
+            for_upload: bool = False, for_review: bool = False, q: str | None = Query(None, max_length=100), offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100), user=Depends(user_required)):
     query = scope(user)
     if for_upload:
         staff(user, "supervisor")
@@ -199,7 +199,19 @@ def surveys(request: Request, state: str | None = None, area: str | None = None,
         query["farm_id"] = farm_id
     if area:
         query["area_id"] = area
-    if state and not for_upload:
+    if for_review:
+        staff(user, "supervisor")
+        query["supervisor_id"] = user["_id"]
+        query.setdefault("$and", []).append({"$or": [
+            {"author_role": {"$ne": "farmer"}}, {"state": {"$ne": "draft"}},
+        ]})
+        if state in (None, "reviewable"):
+            query["$and"].append({"$or": [
+                {"state": {"$in": ["draft", "recheck", "supervisor_review"]}},
+                {"reports.tree.status": {"$in": ["saved", "recheck"]}},
+                {"reports.health.status": {"$in": ["saved", "recheck"]}},
+            ]})
+    if state and not for_upload and not (for_review and state == "reviewable"):
         query["state"] = {"$in": ["draft", "recheck", "supervisor_review"]} if state == "reviewable" else state
     if supervisor and user["role"] == "manager":
         query["supervisor_id"] = supervisor

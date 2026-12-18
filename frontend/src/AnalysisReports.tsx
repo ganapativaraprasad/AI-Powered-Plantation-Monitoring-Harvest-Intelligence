@@ -12,6 +12,92 @@ const statusLabels:[ReportStatus,string][]=[
 ]
 const kindOptions:[string,string][]=Object.entries(reportTitles)
 const reportStatus=(status:ReportStatus)=>statusLabels.find(([key])=>key===status)?.[1]||status
+type AnalysisKind = 'tree'|'health'
+
+function supervisorCanSend(detail:SurveyDetail,user:User) {
+  const {survey}=detail
+  return user.role==='supervisor'&&survey.supervisor_id===user._id&&
+    (survey.author_role!=='farmer'||survey.state!=='draft')
+}
+
+function hasLiveResults(detail:SurveyDetail,kind:AnalysisKind) {
+  return detail.results.some(row=>row.kind===(kind==='tree'?'tree':'fruit')&&row.analysis_status==='completed'&&
+    row.source===(kind==='tree'?'provider':'gemini')&&!row.record?.is_mock)
+}
+
+export function ReportSubmissionPanel({detail,user,reload}:{detail:SurveyDetail;user:User;reload:()=>void}) {
+  const {survey}=detail
+  const [selected,setSelected]=useState<AnalysisKind[]>([])
+  const [pending,setPending]=useState<AnalysisKind|'send'|null>(null)
+  const [error,setError]=useState('')
+  const [sent,setSent]=useState('')
+  const eligible=supervisorCanSend(detail,user)&&!detail.job?.active
+  const kinds:AnalysisKind[]=survey.analysis_mode==='tree'?['tree']:survey.analysis_mode==='fruit'?['health']:['tree','health']
+  const ready=selected.filter(kind=>kinds.includes(kind)&&survey.reports?.[kind]?.status==='saved')
+  const path='/surveys/'+survey._id
+
+  async function save(kind:AnalysisKind) {
+    setPending(kind);setError('');setSent('')
+    try {
+      await api.post(path+'/reports/'+kind,{action:'save',notes:survey.reports?.[kind]?.notes||''})
+      reload()
+    } catch(err) {setError(errorMessage(err))}
+    finally {setPending(null)}
+  }
+  async function submit() {
+    setPending('send');setError('');setSent('')
+    try {
+      await api.post(path+'/report-submissions',{kinds:ready})
+      setSent(ready.length===2?'Both reports were sent for approval.':'Report sent for approval.')
+      setSelected([])
+      reload()
+    } catch(err) {setError(errorMessage(err));reload()}
+    finally {setPending(null)}
+  }
+
+  return <Panel title="Select reports to send" sub="Save each analysis, then select the reports to send to the manager.">
+    {!supervisorCanSend(detail,user)&&<p className="callout">{t('The assigned supervisor sends reports after the survey is ready for review.')}</p>}
+    {detail.job?.active&&<p className="callout">{t('Wait for analysis to finish before saving or sending a report.')}</p>}
+    <div className="report-choices">
+      {kinds.map(kind=>{
+        const report=survey.reports?.[kind]
+        const live=hasLiveResults(detail,kind)
+        const canSave=eligible&&live&&(!report||report.status==='recheck')
+        const choiceReady=report?.status==='saved'
+        const view=kind==='tree'?'tree':'fruit'
+        return <section className="report-choice" key={kind}>
+          <div className="row-between">
+            <label className="check">
+              <input type="checkbox" checked={ready.includes(kind)} disabled={!eligible||!choiceReady||pending!==null}
+                onChange={event=>setSelected(current=>event.target.checked?[...current,kind]:current.filter(value=>value!==kind))}/>
+              <strong>{t(reportTitles[kind])}</strong>
+            </label>
+            <Badge value={report?reportStatus(report.status):live?'Ready to save':'Analysis required'}/>
+          </div>
+          <p>{t(kind==='tree'?'Tree totals and counts by image.':'Fruit condition and maturity findings.')}</p>
+          {report&&<p>{t('Images analyzed')} {report.images_count??0} / {report.images_uploaded??0}
+            {kind==='tree'&&<> · {t('Tree Count')} {fmt(report.total_count)}</>}
+          </p>}
+          {report?.manager_notes&&<p className="callout">{t('Manager note ·')} {report.manager_notes}</p>}
+          <div className="actions">
+            {canSave&&<button type="button" className="button secondary" disabled={pending!==null}
+              onClick={()=>void save(kind)}>{t(report?'Update saved report':'Save analysis')}</button>}
+            <Link className="table-link" to={report?reportPath(survey._id,kind):path+'/results?view='+view}>
+              {t(report?'Open saved report':'View results')}</Link>
+            {!live&&!report&&survey.author_role!=='farmer'&&eligible&&
+              <Link className="table-link" to={path+'/upload'}>{t('Upload images')}</Link>}
+          </div>
+        </section>
+      })}
+    </div>
+    <div className="actions">
+      <button type="button" className="button" disabled={!eligible||!ready.length||pending!==null}
+        onClick={()=>void submit()}>{t(ready.length===2?'Send both reports':ready.length===1?'Send selected report':'Send to Manager for Approval')}</button>
+    </div>
+    {error&&<p className="alert" role="alert">{error}</p>}
+    {sent&&<p className="callout" role="status">{t(sent)}</p>}
+  </Panel>
+}
 
 export function reportPath(surveyId:string,kind:ReportKind,manager=false) {
   return '/surveys/'+surveyId+(kind==='harvest'&&manager?'/decision':'/report?kind='+kind)
@@ -27,7 +113,7 @@ export function SavedHarvestReport({detail,user}:{detail:SurveyDetail;user:User}
       ['Approved harvest date',prettyDate(survey.plan?.approved_date)],
       ['Report notes',report.notes],['Manager comments',report.manager_notes||'—'],
     ]}/>:<Empty>{t('No harvest report has been saved.')}</Empty>}
-    {user.role==='supervisor'&&user._id===survey.supervisor_id&&<Link className="button secondary" to={'/surveys/'+survey._id+'/review'}>
+    {user.role==='supervisor'&&user._id===survey.supervisor_id&&<Link className="button secondary" to={'/surveys/'+survey._id+'/review?task=harvest'}>
       {t('Review harvest report')}</Link>}
   </Panel>
 }
@@ -35,26 +121,22 @@ export function SavedHarvestReport({detail,user}:{detail:SurveyDetail;user:User}
 export function AnalysisReportPanel({detail,kind,user,reload,summary=false}:{
   detail:SurveyDetail;kind:'tree'|'health';user:User;reload:()=>void;summary?:boolean
 }) {
-  const {survey,results}=detail
+  const {survey}=detail
   const report=survey.reports?.[kind]
   const [notes,setNotes]=useState(report?.notes||'')
   const [feedback,setFeedback]=useState('')
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const manager=user.role==='manager'
-  const assignedSupervisor=user.role==='supervisor'&&survey.supervisor_id===user._id&&
-    (survey.author_role!=='farmer'||survey.state!=='draft')
+  const assignedSupervisor=supervisorCanSend(detail,user)
   const farmerAuthor=user.role==='farmer'&&survey.created_by===user._id&&['draft','recheck'].includes(survey.state)
-  const resultKind=kind==='tree'?'tree':'fruit'
   const canSave=(assignedSupervisor||farmerAuthor)&&!detail.job?.active&&
-    (!report||report.status==='saved'||report.status==='recheck')&&results.some(row=>
-      row.kind===resultKind&&row.analysis_status==='completed'&&row.source===(kind==='tree'?'provider':'gemini')&&!row.record?.is_mock
-    )
+    (!report||report.status==='saved'||report.status==='recheck')&&hasLiveResults(detail,kind)
   const canSubmit=assignedSupervisor&&!detail.job?.active&&report?.status==='saved'
   const canDecide=manager&&survey.manager_id===user._id&&report?.status==='submitted'
   if(!report&&!canSave&&summary)return null
 
-  async function action(value:'save'|'submit'|'approve'|'reject'|'recheck') {
+  async function action(value:'save'|'approve'|'reject'|'recheck') {
     setBusy(true);setError('')
     try{
       await api.post('/surveys/'+survey._id+'/reports/'+kind,{action:value,notes:manager?feedback:notes})
@@ -75,10 +157,9 @@ export function AnalysisReportPanel({detail,kind,user,reload,summary=false}:{
     {canDecide&&<label>{t('Manager comments')}<textarea value={feedback} maxLength={3000} onChange={e=>setFeedback(e.target.value)}/></label>}
     <div className="actions">
       {canSave&&<button className="button" disabled={busy} onClick={()=>void action('save')}>{t(report?'Update saved report':'Save analysis')}</button>}
-      {canSubmit&&<button className="button secondary" disabled={busy||notes.trim()!==(report?.notes||'').trim()}
-        onClick={()=>void action('submit')}>{t('Send to Manager for Approval')}</button>}
+      {canSubmit&&<Link className="button secondary" to={'/surveys/'+survey._id+'/review'}>{t('Review & Send')}</Link>}
       {summary&&assignedSupervisor&&kind==='health'&&detail.candidates.length>0&&
-        <Link className="button secondary" to={'/surveys/'+survey._id+'/review'}>{t('Prepare harvest report')}</Link>}
+        <Link className="button secondary" to={'/surveys/'+survey._id+'/review?task=harvest'}>{t('Prepare harvest report')}</Link>}
       {canDecide&&<>
         <button className="button" disabled={busy} onClick={()=>void action('approve')}>{t('Approve report')}</button>
         <button className="button secondary" disabled={busy||!feedback.trim()} onClick={()=>void action('recheck')}>{t('Request recheck')}</button>

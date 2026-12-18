@@ -12,11 +12,65 @@ from .surveys import get_survey, require_analysis_mode, revise, scope, survey_no
 
 router = APIRouter(tags=["Analysis reports"])
 ReportKind = Literal["tree", "health", "harvest"]
+AnalysisReportKind = Literal["tree", "health"]
 
 
 class ReportAction(BaseModel):
     action: Literal["save", "submit", "approve", "reject", "recheck"]
     notes: str = Field("", max_length=3000)
+
+
+class ReportSubmission(BaseModel):
+    kinds: list[AnalysisReportKind] = Field(min_length=1, max_length=2)
+
+
+def require_supervisor(survey, user):
+    staff(user, "supervisor")
+    if survey["supervisor_id"] != user["_id"] or (
+        survey.get("author_role") == "farmer" and survey["state"] == "draft"
+    ):
+        raise HTTPException(403, "Only the assigned supervisor can send this farm report.")
+
+
+def check_report(survey, kind):
+    if not survey.get("farm_id"):
+        raise HTTPException(422, "Analysis reports require a registered farm.")
+    require_analysis_mode(survey, "tree" if kind == "tree" else "fruit")
+
+
+def submit_reports(db, survey, kinds, user):
+    require_supervisor(survey, user)
+    if survey.get("running_job"):
+        raise HTTPException(409, "Wait for analysis to finish before saving or sending a report.")
+    stamp = now()
+    previous = survey.get("reports", {})
+    updates = {}
+    for kind in dict.fromkeys(kinds):
+        check_report(survey, kind)
+        report = previous.get(kind, {})
+        if report.get("status") == "submitted":
+            continue
+        if report.get("status") != "saved":
+            raise HTTPException(409, "Save each selected analysis report before sending it for approval.")
+        updates[kind] = {**report, "status": "submitted", "submitted_at": stamp, "submitted_by": user["name"]}
+
+    if updates:
+        def apply(row):
+            row["reports"].update(updates)
+            row["history"].extend({"action": f"{kind}_report_submit", "notes": report.get("notes", ""),
+                                   "user": user["name"], "at": stamp} for kind, report in updates.items())
+
+        revise(db, survey, apply)
+        for kind in updates:
+            survey_notice(db, survey, "submitted", [survey["manager_id"]], report_kind=kind)
+    return {kind: updates.get(kind, previous.get(kind)) for kind in kinds}
+
+
+@router.post("/surveys/{ident}/report-submissions")
+def submit_selected_reports(ident: str, data: ReportSubmission, request: Request,
+                            user=Depends(user_required)):
+    db = request.app.state.db
+    return submit_reports(db, get_survey(db, ident, user), data.kinds, user)
 
 
 def snapshot(db, survey, kind):
@@ -59,42 +113,32 @@ def snapshot(db, survey, kind):
 
 
 @router.post("/surveys/{ident}/reports/{kind}")
-def report_action(ident: str, kind: Literal["tree", "health"], data: ReportAction, request: Request,
+def report_action(ident: str, kind: AnalysisReportKind, data: ReportAction, request: Request,
                   user=Depends(user_required)):
     db = request.app.state.db
     survey = get_survey(db, ident, user)
-    if not survey.get("farm_id"):
-        raise HTTPException(422, "Analysis reports require a registered farm.")
-    require_analysis_mode(survey, "tree" if kind == "tree" else "fruit")
+    check_report(survey, kind)
     previous = survey.get("reports", {}).get(kind, {})
     current = previous.get("status")
     action, notes = data.action, data.notes.strip()
     stamp = now()
-    if action in {"save", "submit"}:
-        if user["role"] == "farmer" and action == "save":
+    if action == "submit":
+        return submit_reports(db, survey, [kind], user)[kind]
+    if action == "save":
+        if user["role"] == "farmer":
             capture_allowed(survey, user)
             if survey["state"] not in {"draft", "recheck"}:
                 raise HTTPException(409, "This survey is currently locked for editing.")
         else:
-            staff(user, "supervisor")
-            if survey["supervisor_id"] != user["_id"] or (
-                survey.get("author_role") == "farmer" and survey["state"] == "draft"
-            ):
-                raise HTTPException(403, "Only the assigned supervisor can send this farm report.")
+            require_supervisor(survey, user)
         if survey.get("running_job"):
             raise HTTPException(409, "Wait for analysis to finish before saving or sending a report.")
-        if action == "save":
-            if current not in (None, "saved", "recheck"):
-                raise HTTPException(409, "This report is locked for approval.")
-            report = {**snapshot(db, survey, kind), "status": "saved", "saved_at": stamp,
-                      "saved_by": user["name"], "notes": notes}
-            if previous.get("manager_notes"):
-                report["manager_notes"] = previous["manager_notes"]
-        else:
-            if current != "saved":
-                raise HTTPException(409, "Save the analysis report before sending it for approval.")
-            report = {**previous, "status": "submitted", "submitted_at": stamp,
-                      "submitted_by": user["name"]}
+        if current not in (None, "saved", "recheck"):
+            raise HTTPException(409, "This report is locked for approval.")
+        report = {**snapshot(db, survey, kind), "status": "saved", "saved_at": stamp,
+                  "saved_by": user["name"], "notes": notes}
+        if previous.get("manager_notes"):
+            report["manager_notes"] = previous["manager_notes"]
     else:
         staff(user, "manager")
         if survey["manager_id"] != user["_id"]:
@@ -114,8 +158,7 @@ def report_action(ident: str, kind: Literal["tree", "health"], data: ReportActio
 
     revise(db, survey, save)
     if action != "save":
-        recipients = [survey["manager_id"]] if action == "submit" else [survey["supervisor_id"], survey.get("farmer_id")]
-        survey_notice(db, survey, report["status"], recipients, report_kind=kind)
+        survey_notice(db, survey, report["status"], [survey["supervisor_id"], survey.get("farmer_id")], report_kind=kind)
     return report
 
 
