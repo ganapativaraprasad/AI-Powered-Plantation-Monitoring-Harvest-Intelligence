@@ -7,6 +7,7 @@ import { Badge, Header, LinkButton, Panel, Pending, prettyDate, useData } from '
 import { activeOptions, Bread, Facts, FilterBar, FilterInput, fmt, Indicators, Locations, Pager, Table, useTable, ValueHelp,
   type Farm, type Farmer, type FarmerDetail, type Filters, type Page, type Selected } from './tables'
 import { Harvests } from './Harvests'
+import { AnalysisHistory } from './AnalysisHistory'
 
 export function Farmers({user}:{user:User}) {
   const location=useLocation()
@@ -97,7 +98,7 @@ export function FarmerProfile({user}:{user:User}) {
   const {data,error,reload}=useData<FarmerDetail>('/farmers/'+ident)
   if(!data||error)return <Pending error={error} retry={reload}/>
   const {farmer,summary}=data
-  const tabs=[['Profile Details',''],['Farms','/farms'],['Harvests','/harvests']]
+  const tabs=[['Profile Details',''],['Farms','/farms'],['Harvests','/harvests'],['AI Analysis History','/analysis']]
   return <>
     <Bread items={[[owner?'Overview':'Farmers',owner?'/':state?.directory||'/farmers'],[farmer._id]]}/>
     <div className="registry-object"><ProfilePhoto farmer={farmer}/><div><h1>{farmer.name}</h1><p>{farmer._id} · {farmer.mobile} · {farmer.village}, {farmer.district} · {prettyDate(farmer.registered_date)}</p></div><Badge value={farmer.status}/></div>
@@ -105,7 +106,7 @@ export function FarmerProfile({user}:{user:User}) {
       ['Latest Verified Oil Palm Count',summary.verified_count?<Link to={'/surveys/'+summary.verified_count.survey_id+'/results?view=tree'}>{fmt(summary.verified_count.count)}</Link>:'—'],
       ['Total Completed Harvests',summary.completed_count],['Last Actual Harvest Date',prettyDate(summary.last_actual_date)],['Active Harvest Plans',summary.active_plans]] }/>
     <nav className="tabs workflow-tabs" aria-label={t('Farmer profile')}>{tabs.map(([label,slug])=><Link key={label} state={state} className={location.pathname===path+slug?'active':''} aria-current={location.pathname===path+slug?'page':undefined} to={path+slug}>{t(label)}</Link>)}</nav>
-    {tab==='farms'?<FarmList farmerId={farmer._id} user={user}/>:tab==='harvests'?<Harvests farmerId={farmer._id} user={user}/>:<>
+    {tab==='analysis'?<AnalysisHistory farmerId={farmer._id}/>:tab==='farms'?<FarmList farmerId={farmer._id} user={user}/>:tab==='harvests'?<Harvests farmerId={farmer._id} user={user}/>:<>
       <div className="dashboard-grid registry-details">
         <Panel title="Personal Information"><Facts items={ [['Farmer ID',farmer._id],['Full Name',farmer.name],['Mobile Number',farmer.mobile],
           ['Email Address',farmer.email||'—'],['Preferred Language',farmer.language==='te'?'తెలుగు':'English']] }/></Panel>

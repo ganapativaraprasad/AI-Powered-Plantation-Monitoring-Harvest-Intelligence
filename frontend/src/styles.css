@@ -530,6 +530,25 @@ th[aria-sort] .sort-icon { color: var(--primary); }
 }
 .value-input li { cursor: pointer; overflow-wrap: anywhere; padding: var(--space-2); }
 .value-input li:hover, .value-input li[aria-selected="true"] { background: var(--sage); }
+.dialog-options {
+  position: absolute;
+  z-index: 20;
+  inset: calc(100% + .125rem) 0 auto;
+  background: var(--white);
+  border: 1px solid var(--field-line);
+  border-radius: .375rem;
+  box-shadow: 0 .25rem .75rem #19304920;
+}
+.dialog-search .dialog-options ul {
+  position: static;
+  margin: 0;
+  max-height: 12rem;
+  overflow-y: auto;
+  border: 0;
+  box-shadow: none;
+}
+.dialog-options ul:empty { padding: 0; }
+.dialog-options p { margin: 0; padding: var(--space-2); }
 .value-dialog {
   width: min(52rem, calc(100% - 1.5rem));
   max-height: calc(100dvh - 1.5rem);
