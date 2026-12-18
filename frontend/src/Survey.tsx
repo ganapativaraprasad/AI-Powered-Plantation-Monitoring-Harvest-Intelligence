@@ -157,12 +157,12 @@ function ResultCard({r,images,id}: {r:Result; images:ImageRecord[]; id:string}) 
   </section>
 }
 
-function AnalysisSection({kind, results, selected, archived, images, surveyId, editable, onSelect}: {
+function AnalysisSection({kind, results, selected, archived, initialArchiveId, images, surveyId, editable, onSelect}: {
   kind: 'tree'|'fruit'; results: Result[]; selected?: Result; archived: Result[]; images: ImageRecord[];
-  surveyId: string; editable: boolean; onSelect: (id: string) => void;
+  initialArchiveId?: string; surveyId: string; editable: boolean; onSelect: (id: string) => void;
 }) {
   const tree=kind==='tree'
-  const [archiveId,setArchiveId]=useState('')
+  const [archiveId,setArchiveId]=useState(initialArchiveId||'')
   const archive=archived.find(result=>result._id===archiveId)
   const uploadPath='/surveys/'+surveyId+'/upload'
   function displayName(result: Result) {
@@ -180,7 +180,8 @@ function AnalysisSection({kind, results, selected, archived, images, surveyId, e
       {editable&&<Link className="button secondary" to={uploadPath}>{t("Open image uploads")}</Link>}
     </Panel>}
     {editable&&selected?.analysis_status==='failed'&&<p className="result-action"><Link className="button secondary" to={uploadPath}>{tree?t('Retry from uploads'):t('Review Gemini settings and retry')}</Link></p>}
-    {archived.length>0&&<details className="panel result-archive" onToggle={event=>{if(!event.currentTarget.open)setArchiveId('')}}>
+    {archived.length>0&&<details className="panel result-archive" open={initialArchiveId?true:undefined}
+      onToggle={event=>{if(!event.currentTarget.open)setArchiveId('')}}>
       <summary>{tree?t('Previous attempts and demo results'):t('Previous fruit analysis attempts')} ({archived.length})</summary>
       <label>{tree?t('Saved tree result'):t('Saved fruit result')}
         <select value={archiveId} onChange={event=>setArchiveId(event.target.value)}><option value="">{t("Choose a saved result")}</option>
@@ -216,6 +217,8 @@ function Findings({detail, canRun=false}: {detail:SurveyDetail; canRun?:boolean}
   const view=treeView?'tree':'fruit'
   const selectedTree=treeResults.find(result=>result._id===treeSelection)||treeResults[0]
   const selectedFruit=fruitResults.find(result=>result._id===fruitSelection)||fruitResults[0]
+  const linkedTreeArchive=treeArchive.find(result=>result._id===treeSelection)?._id
+  const linkedFruitArchive=fruitArchive.find(result=>result._id===fruitSelection)?._id
   const completeFruit=fruitResults.filter(result=>result.analysis_status==='completed')
   const bunches=completeFruit.flatMap(({record})=>record?.individual_bunches?.length?record.individual_bunches:record?[record]:[])
   const showTree=topImages.length>0||trees.length>0
@@ -272,9 +275,9 @@ function Findings({detail, canRun=false}: {detail:SurveyDetail; canRun?:boolean}
       {treeStatus?.error&&<small>{treeStatus.error}</small>}
     </div>}
     {error&&<p className="alert" role="alert">{error}</p>}
-    {treeView?<AnalysisSection key="tree" kind="tree" results={treeResults} selected={selectedTree} archived={treeArchive}
+    {treeView?<AnalysisSection key={'tree'+(linkedTreeArchive||'')} kind="tree" results={treeResults} selected={selectedTree} archived={treeArchive} initialArchiveId={linkedTreeArchive}
       images={survey.images} surveyId={survey._id} editable={editable} onSelect={id=>select('treeResult',id)}/>:
-      <AnalysisSection key="fruit" kind="fruit" results={fruitResults} selected={selectedFruit} archived={fruitArchive}
+      <AnalysisSection key={'fruit'+(linkedFruitArchive||'')} kind="fruit" results={fruitResults} selected={selectedFruit} archived={fruitArchive} initialArchiveId={linkedFruitArchive}
         images={survey.images} surveyId={survey._id} editable={editable} onSelect={id=>select('fruitResult',id)}/>}
   </div>
 }

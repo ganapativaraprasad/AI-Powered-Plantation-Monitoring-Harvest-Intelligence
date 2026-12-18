@@ -108,6 +108,81 @@ export function FilterInput({label,name,values,change,type='search',options}:{la
 export type ValueRow = RecordRow & {name?:string; mobile?:string; village?:string; district?:string; status?:string; land_area?:number; land_unit?:string; farmer_name?:string}
 export type Selected = {_id:string; name?:string}
 const emptyContext:Filters={}
+const displayOption=(row:ValueRow)=>row.name&&row.name!==row._id?row._id+' — '+row.name:row._id
+
+function DialogSearch({label,value,onChange,onPick,onSubmit,path,options,autoFocus=false}:{
+  label:string;value:string;onChange:(value:string)=>void;onPick?:(row:ValueRow)=>void;onSubmit:()=>void;
+  path?:string;options?:[string,string][];autoFocus?:boolean
+}) {
+  const id=useId()
+  const input=useRef<HTMLInputElement>(null)
+  const [open,setOpen]=useState(false)
+  const [index,setIndex]=useState(-1)
+  const [filter,setFilter]=useState('')
+  const [query,setQuery]=useState(value.trim())
+  useEffect(()=>{
+    const timer=window.setTimeout(()=>setQuery(value.trim()),220)
+    return ()=>clearTimeout(timer)
+  },[value])
+  const request=open&&path&&query===value.trim()?path+'&'+new URLSearchParams({q:query,limit:'10'}):''
+  const remote=useData<Page<ValueRow>>(request,0,loadHelp)
+  const hits:ValueRow[]=options
+    ? options.filter(([key,name])=>[key,t(name)].some(text=>text.toLowerCase().includes(filter.trim().toLowerCase())))
+        .map(([key,name])=>({_id:key,name:t(name)}))
+    : (request&&remote.data?.items)||[]
+  const active=open?hits[index]:undefined
+  useEffect(()=>{
+    if(active)document.getElementById(id+'-option-'+index)?.scrollIntoView({block:'nearest'})
+  },[active?._id,id,index])
+  function close() {setOpen(false);setIndex(-1);setFilter('')}
+  function choose(row:ValueRow) {
+    if(onPick)onPick(row)
+    else onChange(row._id)
+    close()
+  }
+  return <div className="value-help">
+    <label htmlFor={id}>{t(label)}</label>
+    <div className="value-input dialog-search">
+      <input ref={input} id={id} autoFocus={autoFocus} autoComplete="off" role="combobox" aria-autocomplete="list"
+        aria-expanded={open} aria-controls={open?id+'-options':undefined}
+        aria-activedescendant={active?id+'-option-'+index:undefined}
+        value={options?(open?filter:t(options.find(([key])=>key===value)?.[1]||'All')):value}
+        onFocus={()=>{if(options)setOpen(true)}}
+        onClick={()=>{if(options)setOpen(true)}}
+        onBlur={close}
+        onChange={e=>{
+          if(options)setFilter(e.target.value)
+          else onChange(e.target.value)
+          setOpen(true);setIndex(-1)
+        }}
+        onKeyDown={e=>{
+          if(e.key==='Escape'&&open){e.preventDefault();e.stopPropagation();close()}
+          else if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+            e.preventDefault();setOpen(true)
+            if(hits.length)setIndex(i=>e.key==='ArrowDown'?(i+1)%hits.length:i<=0?hits.length-1:i-1)
+          }else if(e.key==='Enter'){
+            e.preventDefault()
+            if(active)choose(active)
+            else {close();onSubmit()}
+          }
+        }}/>
+      <button type="button" className="icon-button" aria-label={t('Search options')+' · '+t(label)}
+        onMouseDown={e=>e.preventDefault()} onClick={()=>{
+          input.current?.focus()
+          if(open)close()
+          else setOpen(true)
+        }}><Search size={16}/></button>
+      {open&&<div className="dialog-options">
+        <ul id={id+'-options'} role="listbox" aria-label={t(label)}>{hits.map((row,i)=><li id={id+'-option-'+i}
+          role="option" aria-selected={index===i} key={row._id} onMouseDown={e=>e.preventDefault()} onClick={()=>choose(row)}>
+          {options?row.name:displayOption(row)}
+        </li>)}</ul>
+        {!hits.length&&<p role="status">{request&&remote.error?t(remote.error):t(options||(request&&remote.data)?'No matching records.':'Loading…')}</p>}
+      </div>}
+    </div>
+  </div>
+}
+
 export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabled=false,free=false,required=false}:{
   label:string;kind:string;value:Selected|null;onChange:(value:Selected|null)=>void;context?:Filters;disabled?:boolean;free?:boolean;required?:boolean}) {
   const id=useId()
@@ -127,11 +202,13 @@ export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabl
   }
   function finish() {setModal(false);setFocused(false);window.requestAnimationFrame(()=>input.current?.focus())}
   function open() {setModal(true);setSearch(text);setApplied(text);setOffset(0);setPick(undefined);setExtra({});setAppliedExtra({})}
+  function applySearch(term=search,selection?:ValueRow) {
+    setApplied(term);setAppliedExtra(extra);setOffset(0);setPick(selection)
+  }
   const show=focused&&!modal&&text.trim().length>=1&&query===text.trim()&&(free||text!==(value?.name||value?._id))
   const suggestion=useData<Page<ValueRow>>(show?base+new URLSearchParams({...context,q:query,limit:'6'}):'',0,loadHelp)
   const results=useData<Page<ValueRow>>(modal?base+new URLSearchParams({...appliedExtra,...context,q:applied,offset:String(offset),limit:'10'}):'',0,loadHelp)
   const hits=suggestion.data?.items||[]
-  const display=(row:ValueRow)=>row.name&&row.name!==row._id?row._id+' — '+row.name:row._id
   const idLabel=kind==='farmer'?'Farmer ID':kind==='farm'?'Farm ID':'ID'
   const nameLabel=kind==='farmer'?'Farmer Name':kind==='farm'?'Farm Name':'Name'
   const columns:Column<ValueRow>[]=[{label:idLabel,value:r=><label className="check"><input type="radio" name={id} checked={pick?._id===r._id} onChange={()=>setPick(r)}/><span>{r._id}</span></label>},{label:nameLabel,value:r=>r.name}]
@@ -155,15 +232,23 @@ export function ValueHelp({label,kind,value,onChange,context=emptyContext,disabl
     {text&&<button type="button" className="icon-button" aria-label={t('Clear')+' '+t(label)} onClick={()=>choose(null)}>×</button>}
     <button type="button" className="icon-button" disabled={disabled} aria-label={t('Value Help')+' · '+t(label)} onClick={open}><Search size={17}/></button>
     {show&&hits.length>0&&<ul id={id+'-options'} role="listbox">{hits.map((row,i)=><li id={id+'-'+i} role="option" aria-selected={i===index} key={row._id}
-      onMouseDown={e=>e.preventDefault()} onClick={()=>choose(row)}>{display(row)}</li>)}</ul>}
+      onMouseDown={e=>e.preventDefault()} onClick={()=>choose(row)}>{displayOption(row)}</li>)}</ul>}
   </div>
   {modal&&<dialog ref={dialog} className="value-dialog" onCancel={e=>{e.preventDefault();finish()}} aria-labelledby={id+'-title'}>
     <h2 id={id+'-title'}>{t('Value Help')} · {t(label)}</h2>
-    <div className="filter-grid"><label>{t('Search')}<input autoFocus value={search} onChange={e=>setSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();setApplied(search);setAppliedExtra(extra);setOffset(0);setPick(undefined)}}}/></label>
-      {['farmer','farm'].includes(kind)&&<><FilterInput label="Village" name="village" values={extra} change={setExtra}/>
-      {!context.status&&<FilterInput label="Status" name="status" values={extra} change={setExtra} options={activeOptions}/>}</>}
+    <div className="filter-grid">
+      <DialogSearch label="Search" autoFocus value={search} onChange={setSearch} onSubmit={()=>applySearch()}
+        path={base+new URLSearchParams({...extra,...context})} onPick={row=>{setSearch(row._id);applySearch(row._id,row)}}/>
+      {['farmer','farm'].includes(kind)&&<>
+        {(['district','village'] as const).map(field=><DialogSearch key={field}
+          label={field==='district'?'District':'Village'} value={extra[field]||''}
+          onChange={value=>setExtra({...extra,[field]:value})}
+          path={base+new URLSearchParams({...extra,...context,options:field})} onSubmit={()=>applySearch()}/>)}
+        {!context.status&&<DialogSearch label="Status" value={extra.status||''} onChange={status=>setExtra({...extra,status})}
+          options={statusOptions} onSubmit={()=>applySearch()}/>}
+      </>}
     </div>
-    <div className="actions"><button type="button" className="button" onClick={()=>{setApplied(search);setAppliedExtra(extra);setOffset(0);setPick(undefined)}}>{t('Go')}</button>
+    <div className="actions"><button type="button" className="button" onClick={()=>applySearch()}>{t('Go')}</button>
       <button type="button" className="button secondary" onClick={()=>{setSearch('');setApplied('');setExtra({});setAppliedExtra({});setPick(undefined);setOffset(0)}}>{t('Clear')}</button></div>
     {results.error||!results.data?<Pending error={results.error} retry={results.reload}/>:<><Table items={results.data.items} columns={columns}/><Pager total={results.data.total} offset={offset} limit={10} change={setOffset} sizes={false}/></>}
     <div className="actions"><button type="button" className="button" disabled={!pick} onClick={()=>{if(pick)choose(pick);finish()}}>{t('Select')}</button><button type="button" className="button secondary" onClick={finish}>{t('Cancel')}</button></div>
@@ -176,6 +261,7 @@ async function loadHelp(path:string,signal:AbortSignal) {
   return (await api.get<Page<ValueRow>>(path,{signal,timeout:readTimeout})).data
 }
 export const activeOptions:[string,string][]=[['active','Active'],['inactive','Inactive']]
+const statusOptions:[string,string][]=[['','All'],...activeOptions]
 export const locationFields=['state','district','mandal','village'] as const
 export const locationLabels=['State','District','Mandal','Village']
 

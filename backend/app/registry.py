@@ -1,9 +1,10 @@
 """Organization farmer directory and farm registration."""
 import io
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from re import escape, fullmatch
 from typing import Annotated, Literal
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
@@ -274,6 +275,62 @@ def farmer(ident: str, request: Request, user=Depends(user_required)):
     return farmer_details(db, farmer_record(db, ident, user), local_today(request))
 
 
+@router.get("/farmers/{ident}/analysis-history")
+def farmer_analysis_history(ident: str, request: Request, user=Depends(user_required)):
+    db = request.app.state.db
+    owner = farmer_record(db, ident, user)
+    survey_match = {"organization_id": owner["organization_id"], "farmer_id": owner["_id"],
+                    "farm_id": {"$type": "string"}, **field_filters(request, ("farm_id",))}
+
+    result_match = field_filters(request, ("kind", "analysis_status"))
+    timezone = request.app.state.settings.organization_timezone
+    zone = ZoneInfo(timezone)
+    params = request.query_params
+    try:
+        start_day = date.fromisoformat(params["analysis_from"]) if params.get("analysis_from") else None
+        end_day = date.fromisoformat(params["analysis_to"]) if params.get("analysis_to") else None
+        if start_day and end_day and start_day > end_day:
+            raise ValueError()
+        bounds = {}
+        if start_day:
+            bounds["$gte"] = datetime.combine(start_day, time.min, zone)
+        if end_day:
+            bounds["$lt"] = datetime.combine(end_day + timedelta(days=1), time.min, zone)
+    except (ValueError, OverflowError):
+        raise HTTPException(422, "Enter a valid filter range.") from None
+    if bounds:
+        result_match["created_at"] = bounds
+
+    offset, limit = page(request)
+    sort, direction = sort_options(request, {"created_at", "kind", "analysis_status", "farm_name", "survey_id"}, "created_at")
+    stages = [
+        {"$match": survey_match},
+        {"$project": {"farm_id": 1, "farm_name": 1, "section": 1}},
+        {"$lookup": {"from": "results", "localField": "_id", "foreignField": "survey_id",
+                     "pipeline": [
+                         {"$match": result_match},
+                         {"$project": {"survey_id": 1, "kind": 1, "created_at": 1, "analysis_status": 1,
+                                       "source": 1, "record.is_mock": 1, "record.total_tree_count": 1,
+                                       "record.validated_maturity": 1,
+                                       "image_count": {"$size": {"$ifNull": ["$image_ids", []]}}}},
+                     ], "as": "result"}},
+        {"$unwind": "$result"},
+        {"$replaceWith": {"$mergeObjects": [
+            "$result", {"farm_id": "$farm_id", "farm_name": "$farm_name", "section": "$section"},
+        ]}},
+    ]
+    if params.get("q", "").strip():
+        search = pattern(params["q"])
+        stages.append({"$match": {"$or": [{"survey_id": search}, {"_id": search}]}})
+    stages.append({"$facet": {
+        "items": [{"$sort": {sort: direction, "_id": 1}}, {"$skip": offset}, {"$limit": limit}],
+        "count": [{"$count": "total"}],
+    }})
+    data = next(db.surveys.aggregate(stages), {"items": [], "count": []})
+    return {"items": data["items"], "total": data["count"][0]["total"] if data["count"] else 0,
+            "timezone": timezone}
+
+
 @router.post("/farmers/{ident}/photo", status_code=201)
 def upload_photo(ident: str, request: Request, photo: UploadFile = File(...), user=Depends(user_required)):
     staff(user, "supervisor")
@@ -488,7 +545,7 @@ def value_help(kind: str, request: Request, user=Depends(user_required)):
     elif kind == "farm":
         owner = farmer_record(db, params.get("farmer_id") or user["_id"], user)
         query = {"organization_id": owner["organization_id"], "farmer_id": owner["_id"],
-                 **field_filters(request, ("status", "village"))}
+                 **field_filters(request, ("status", "district", "village"))}
         fields, store = ("_id", "name", "village"), db.farms
     elif kind in {"section", "survey", "harvest"}:
         farm, owner = farm_record(db, params.get("farm_id", ""), user)
@@ -530,6 +587,19 @@ def value_help(kind: str, request: Request, user=Depends(user_required)):
         fields, store = ("name",), db.users
     else:
         raise HTTPException(404, "Value help is unavailable.")
+    option_field = params.get("options")
+    if kind in {"farmer", "farm"} and option_field in {"district", "village"}:
+        query[option_field] = {"$type": "string", "$ne": ""}
+        if text:
+            query[option_field].update(pattern(text))
+        grouped = store.aggregate([
+            {"$match": query},
+            {"$group": {"_id": "$" + option_field}},
+            {"$sort": {"_id": 1}},
+            {"$facet": {"items": [{"$skip": start}, {"$limit": size}], "count": [{"$count": "total"}]}},
+        ])
+        data = next(grouped, {"items": [], "count": []})
+        return {"items": data["items"], "total": data["count"][0]["total"] if data["count"] else 0}
     if text:
         query["$or"] = [{key: pattern(text)} for key in fields]
     projection = {key: 1 for key in (*fields, "name", "status", "land_area", "land_unit", "farmer_name")}

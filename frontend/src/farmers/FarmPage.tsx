@@ -215,6 +215,7 @@ export function FarmerHome() {
     <div className="actions registry-toolbar">
       <LinkButton to="/my-farms">{t('My Farms')}</LinkButton><LinkButton to="/farm-surveys/new">{t('Upload Plantation Images')}</LinkButton>
       <Link className="button secondary" to="/my-surveys">{t('View Analysis Results')}</Link>
+      <Link className="button secondary" to="/my-profile/analysis">{t('AI Analysis History')}</Link>
       <Link className="button secondary" to="/my-harvests">{t('View Harvest History')}</Link>
     </div>
     <Panel title="Recent Analysis Results">{data.recent.length?<ul className="timeline">{data.recent.map(r=><li key={r._id}>
