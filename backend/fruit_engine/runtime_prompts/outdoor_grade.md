@@ -7,3 +7,5 @@ For the requested Outdoor dataset taxonomy only, return outdoor_classification. 
 - Unripe: Multiple visible signs support immature fruit, including tight attachment where visible. Darkness or lighting alone is insufficient.
 
 If image quality, framing or missing landmarks prevent distinguishing relevant classes, return unknown. Apply these as study-specific comparisons (Outdoor oil palm fruit ripeness dataset, DOI 10.1016/j.dib.2024.110667); do not infer a universal cut-off or treat the label as harvest approval.
+
+Compare the most plausible alternatives over the visible bunch. For Empty versus Damaged or Overripe, first locate intact fruitlets across the bunch; one bare patch, a stalk, or background fibres cannot establish whole-bunch stripping. For Damaged versus Unripe, require a visible wound or tissue disruption on identifiable fruit. Normal dark fruit tips, highlights, and deep inter-fruit shadows are weak evidence of injury. If shedding and tissue loss cannot be distinguished, abstain from a quality grade.

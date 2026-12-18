@@ -37,7 +37,14 @@ class Media:
 
 def oriented_rgb(data: bytes) -> Image.Image:
     with Image.open(BytesIO(data)) as source:
-        image = ImageOps.exif_transpose(source)
+        # Only orientation affects the pixels. Re-serializing unrelated camera GPS
+        # metadata can fail even when the JPEG itself decodes correctly.
+        orientation = source.getexif().get(274)
+        transform = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180,
+                     4: Image.Transpose.FLIP_TOP_BOTTOM, 5: Image.Transpose.TRANSPOSE,
+                     6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
+                     8: Image.Transpose.ROTATE_90}.get(orientation)
+        image = source.transpose(transform) if transform is not None else source
         rgba = image.convert("RGBA")
         color = rgba.convert("RGB")
         profile = source.info.get("icc_profile")

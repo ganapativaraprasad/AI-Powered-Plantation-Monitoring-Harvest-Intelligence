@@ -17,7 +17,7 @@ export type Survey = { _id: string; area_id: string; area_name: string; section:
   plan?: { approved_date: string; progress: string; actual_date?: string; quantity?: number; unit?: string }; history: { action: string; notes: string; user: string; at: string }[] }
 export type Timing = { status?: string; broad_horizon?: string; estimated_days_min?: number | null; estimated_days_max?: number; harvest_window_start?: string;
   harvest_window_end?: string; suggested_harvest_date?: string; recommended_reinspection_date?: string; harvest_estimation_limitations?: string[]; conditional_on_attachment?: boolean }
-export type FruitRecord = { seconds?: number; filename?: string; serving_model?: string; prompt_version?: string; analysis_mode?: string; customization_method?: string; options?: {model?: string};
+export type FruitRecord = { subject_status?: string; seconds?: number; filename?: string; serving_model?: string; prompt_version?: string; analysis_mode?: string; customization_method?: string; options?: {model?: string};
   validated_maturity?: string; validated_harvest_status?: string; harvest_disposition?: string; validated_detachment?: string; validated_kernel_health?: string;
   validated_cavity_summary?: string; requires_review?: boolean; flags?: string[]; error?: string;
   requests?: {stage?: string; error?: string; seconds?: number; input_tokens?: number | null; output_tokens?: number | null; total_tokens?: number | null}[];
