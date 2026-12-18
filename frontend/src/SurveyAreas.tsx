@@ -79,13 +79,16 @@ function LandMap({lands,selection,onSelect,language,singleFarm=false}:{
     const label=[place.name,place.address].filter(Boolean).join(', ')
     placeMarker.current=L.marker(place.point,{title:label,alt:label,zIndexOffset:1000,
       icon:L.divIcon({className:'land-marker',html:pin,iconSize:[20,20],iconAnchor:[10,19],popupAnchor:[0,-18]})})
-      .bindPopup(textNode(label),{autoPan:false}).addTo(map)
+      .bindPopup(textNode(label),{autoPan:true,keepInView:true,maxWidth:Math.min(300,Math.max(100,map.getSize().x-64)),
+        maxHeight:Math.max(60,Math.min(map.getSize().y,window.visualViewport?.height??window.innerHeight)-100),
+        autoPanPaddingTopLeft:L.point(16,64),autoPanPaddingBottomRight:L.point(16,24)}).addTo(map)
     placeMarker.current.openPopup()
   }
   useEffect(()=>{
     const el=container.current!
     const map=L.map(el,{minZoom:2,maxZoom:19,scrollWheelZoom:false,zoomControl:false})
     instance.current=map
+    map.on('popupopen',()=>el.scrollIntoView({block:'nearest',inline:'nearest'}))
     L.control.zoom({position:'topleft',zoomInTitle:t('Zoom in'),zoomOutTitle:t('Zoom out')}).addTo(map)
     L.control.scale({imperial:false,position:'bottomleft'}).addTo(map)
     const tiles=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{

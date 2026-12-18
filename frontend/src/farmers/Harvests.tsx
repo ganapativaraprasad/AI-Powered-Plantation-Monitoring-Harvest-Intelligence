@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type User } from '../api'
 import { t } from '../language'
+import { useConfirm } from '../popups'
 import { Badge, Panel, Pending, RecordDialog, prettyDate, today, useData } from '../shared'
 import { Field, FormActions, useDirtyForm } from './Directory'
 import { Facts, FilterBar, FilterInput, fmt, Indicators, Pager, Table, useTable, ValueHelp, type Harvest, type HarvestPage, type Selected } from './tables'
@@ -10,6 +11,7 @@ const statuses:[string,string][]=[['not_started','Not started'],['in_progress','
 
 function HarvestRecordForm({farmId,record,close}:{farmId:string;record?:Harvest;close:()=>void}) {
   const form=useDirtyForm()
+  const confirm=useConfirm()
   const [section,setSection]=useState<Selected|null>(record?.section_id?{_id:record.section_id,name:record.section}:null)
   async function save(fields:FormData) {
     const path='/farms/'+farmId+'/harvests'
@@ -29,7 +31,7 @@ function HarvestRecordForm({farmId,record,close}:{farmId:string;record?:Harvest;
         <Field label="Historical record note" name="notes" required type="textarea" maxLength={3000} defaultValue={record?.notes}/>
       </div>
       <FormActions form={form} back={'/farms/'+farmId+'/harvests'}/>
-      <button type="button" className="text-button" onClick={()=>{if(!form.dirty||window.confirm(t('Discard unsaved changes?')))close()}}>{t('Close form')}</button>
+      <button type="button" className="text-button" onClick={async()=>{if(!form.dirty||await confirm(t('Discard unsaved changes?')))close()}}>{t('Close form')}</button>
     </form>
   </Panel>
 }
