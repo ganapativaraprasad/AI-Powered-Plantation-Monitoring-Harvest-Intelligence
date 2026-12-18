@@ -40,7 +40,7 @@ class StubEngine(FruitEngine):
     def resolve_config(self, config):
         return config
 
-    def analyze(self, images, config, capture_date):
+    def analyze(self, images, config, capture_date, progress=None):
         return {"filename": images[0].filename, "serving_model": "fixture",
                 "analysis_mode": config.mode, "assessment": {"fruit_identification": "oil palm"},
                 "validated_maturity": "ripe (provisional)", "validated_harvest_status": "attached_to_tree",
@@ -189,6 +189,42 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.post(path+"/decision",headers=m,json={"action":"progress","progress":"completed","completion":{"actual_date":date.today().isoformat(),"quantity":100,"unit":"kg"}}).json()["plan"]["progress"],"completed")
         self.assertTrue(self.client.get("/api/v1/notifications",headers=s).json())
         self.assertTrue(self.app.state.db.surveys.find_one({"_id":ident})["history"])
+
+    def test_combined_job_persists_both_modules_and_unlocks_survey(self):
+        headers = self.login("supervisor")
+        survey = self.new_survey(headers)
+        ident = survey["_id"]
+        path = "/api/v1/surveys/" + ident
+        ids = {}
+        for color, view in (("black", "top"), ("orange", "close"), ("green", "close")):
+            response = self.client.post(path + "/images", headers=headers, data={"view": view},
+                                        files={"image": (color + ".png", self.photo(color), "image/png")})
+            self.assertEqual(response.status_code, 201, response.text)
+            ids[color] = response.json()["_id"]
+        response = self.client.post("/api/v1/analysis/both", headers=headers, json={
+            "tree": {"survey_id": ident, "image_ids": [ids["black"]]},
+            "fruit": {"survey_id": ident, "image_ids": [ids["orange"], ids["green"]]},
+        })
+        self.assertEqual(response.status_code, 202, response.text)
+        job = self.wait_job(response.json()["_id"], headers)
+        self.assertEqual((job["status"], job["done"], job["failed"]), ("completed", 3, 0))
+        self.assertEqual((job["tree_status"], job["fruit_status"]), ("completed", "completed"))
+        detail = self.client.get(path, headers=headers).json()
+        self.assertEqual(len(detail["results"]), 3)
+        self.assertNotIn("running_job", detail["survey"])
+
+    def test_notification_pages_only_return_recipient_records(self):
+        from backend.app.database import now
+        headers = self.login("supervisor")
+        db = self.app.state.db
+        for index in range(25):
+            db.notifications.insert_one({"_id": f"notice-{index:02d}", "user_id": "demo-supervisor",
+                                         "created_at": now(), "message": str(index), "read": False})
+        first = self.client.get("/api/v1/notifications/page?offset=0&limit=10", headers=headers).json()
+        last = self.client.get("/api/v1/notifications/page?offset=20&limit=10", headers=headers).json()
+        self.assertEqual((first["total"], len(first["items"]), len(last["items"])), (25, 10, 5))
+        self.assertTrue(all(item["user_id"] == "demo-supervisor" for item in first["items"] + last["items"]))
+        self.assertFalse({item["_id"] for item in first["items"]} & {item["_id"] for item in last["items"]})
 
     def test_gemini_tree_job_persists_scoped_jpeg_and_stops_on_quota(self):
         self.settings.tree_provider = "gemini"

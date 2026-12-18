@@ -1,4 +1,5 @@
 """Durable job records and a bounded, in-process analysis worker."""
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
 from time import perf_counter
 from typing import Literal
@@ -30,13 +31,14 @@ class Run(BaseModel):
     mode: Literal["single", "batch", "multiview"] = "batch"
     model: str | None = None
     verification_model: str | None = None
-    profile: Literal["Standard", "Accuracy-focused", "Deep Analysis"] = "Accuracy-focused"
+    fallback_model: str | None = None
+    profile: Literal["Standard", "Accuracy-focused", "Deep Analysis"] = "Standard"
     customization: Literal["Standard Gemini", "Research-Enhanced Gemini", "Few-Shot Gemini"] = "Research-Enhanced Gemini"
-    thinking: Literal["default", "minimal", "low", "medium", "high", "xhigh"] = "high"
+    thinking: Literal["default", "minimal", "low", "medium", "high", "xhigh"] = "low"
     media: Literal["default", "low", "medium", "high"] = "high"
     crop_mode: Literal["Off", "Selected region", "Overlapping regions"] = "Off"
     roi: tuple[int, int, int, int] | None = None
-    verify: bool = True
+    verify: bool = False
     isolate_roi: bool = False
     harvest_context: dict | None = None
 
@@ -153,7 +155,7 @@ def run_job(app, job, specs, data, actor_id, combined=False):
     if job["kind"] == "tree":
         return run_tree_job(app, job, specs, actor_id, combined)
     db = app.state.db
-    db.jobs.update_one({"_id": job["_id"]}, {"$set": {"status": "running"}})
+    db.jobs.update_one({"_id": job["_id"]}, {"$set": {"status": "running", "fruit_started_at": now(), "fruit_stage": "Preparing fruit images"}})
     failed = 0
     blocked = None
     try:
@@ -164,7 +166,7 @@ def run_job(app, job, specs, data, actor_id, combined=False):
         capture_allowed(survey, actor)
         if survey.get("running_job") != job["_id"]:
             raise PermissionError("Analysis job no longer owns the survey.")
-        for group in specs:
+        def analyze_group(group, blocked):
             image_ids = [item["_id"] for item in group]
             result = {"_id": uuid4().hex, "survey_id": job["survey_id"], "job_id": job["_id"], **context(job),
                       "kind": job["kind"], "image_ids": image_ids, "created_at": now()}
@@ -177,7 +179,14 @@ def run_job(app, job, specs, data, actor_id, combined=False):
                         content.append(file.read())
                 images = [app.state.engine.validate(body, item["name"]) for item, body in zip(group, content)]
                 captured = group[0].get("captured_on")
-                result["record"] = app.state.engine.analyze(images, data, date.fromisoformat(captured) if captured else None)
+                def progress(stage, model=None):
+                    update = {"fruit_stage": stage}
+                    if model:
+                        update["fruit_model"] = model
+                    db.jobs.update_one({"_id": job["_id"], "active": True}, {"$set": update})
+
+                result["record"] = app.state.engine.analyze(images, data, date.fromisoformat(captured) if captured else None,
+                                                           progress=progress)
                 result["source"] = "gemini"
                 error = result["record"].get("error")
                 error_kind = result["record"].get("error_kind")
@@ -185,12 +194,25 @@ def run_job(app, job, specs, data, actor_id, combined=False):
                     blocked = (error_kind, error)
             except AnalysisError as exc:
                 error = f"Skipped after a Gemini project or model failure. {exc}" if blocked else str(exc)
+                if exc.kind in {"auth", "quota", "local_limit", "model"}:
+                    blocked = blocked or (exc.kind, str(exc))
             except Exception:
                 error = "This image could not be processed. Check the inputs and retry."
             result.update(analysis_status="failed" if error else "completed", error=error)
-            failed += int(bool(error))
             db.results.insert_one(result)
             db.jobs.update_one({"_id": job["_id"]}, {"$inc": {"done": 1, "failed": int(bool(error))}})
+            return int(bool(error)), blocked
+
+        # Limit simultaneous independent Gemini targets. A project-level error
+        # stops subsequent waves, while results already in flight can finish.
+        width = 1 if combined or data.profile == "Deep Analysis" else 2
+        with ThreadPoolExecutor(max_workers=width) as pool:
+            for start in range(0, len(specs), width):
+                tasks = [pool.submit(analyze_group, group, blocked) for group in specs[start:start + width]]
+                for future in as_completed(tasks):
+                    count, failure = future.result()
+                    failed += count
+                    blocked = blocked or failure
         status = "partial" if 0 < failed < len(specs) else "failed" if failed else "completed"
     except Exception:
         status = "interrupted"
@@ -206,17 +228,22 @@ def run_job(app, job, specs, data, actor_id, combined=False):
 def run_combined_job(app, job, tree_specs, fruit_specs, data, actor_id):
     db = app.state.db
     if not db.jobs.update_one({"_id": job["_id"], "status": "queued", "active": True},
-                              {"$set": {"status": "running", "phase": "tree", "started_at": now()}}).modified_count:
+                              {"$set": {"status": "running", "phase": "both", "started_at": now()}}).modified_count:
         return
     status = "interrupted"
     try:
-        try:
-            tree_status = run_job(app, {**job, "kind": "tree"}, tree_specs, None, actor_id, combined=True)
-        except Exception:
-            tree_status = "interrupted"
-        db.jobs.update_one({"_id": job["_id"]}, {"$set": {"phase": "fruit", "tree_status": tree_status}})
-        fruit_status = run_job(app, {**job, "kind": "fruit"}, fruit_specs, data, actor_id, combined=True)
-        db.jobs.update_one({"_id": job["_id"]}, {"$set": {"fruit_status": fruit_status}})
+        def module(kind, specs, config):
+            try:
+                outcome = run_job(app, {**job, "kind": kind}, specs, config, actor_id, combined=True)
+            except Exception:
+                outcome = "interrupted"
+            db.jobs.update_one({"_id": job["_id"]}, {"$set": {f"{kind}_status": outcome}})
+            return outcome
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tree = pool.submit(module, "tree", tree_specs, None)
+            fruit = pool.submit(module, "fruit", fruit_specs, data)
+            tree_status, fruit_status = tree.result(), fruit.result()
         if tree_status == fruit_status and tree_status != "partial":
             status = tree_status
         elif {tree_status, fruit_status} & {"completed", "partial"}:

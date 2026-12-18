@@ -167,7 +167,7 @@ def make_parts(client, media: list[Media], use_files: bool, stop: Event, uploade
 def generate(
     client, prompt: str, media: list[Media], schema: dict, stage: str,
     options: AnalysisOptions, settings: Settings, stop: Event, logs: list[RequestLog],
-    *, system_instruction: str | None = None,
+    *, system_instruction: str | None = None, deadline: float | None = None,
 ) -> RequestLog:
     text_size = prompt + (system_instruction or "")
     estimate = estimated_tokens(text_size, media, options.media, schema)
@@ -181,6 +181,14 @@ def generate(
         response_mime_type="application/json",
         response_json_schema=schema,
     )
+    def remaining():
+        if deadline is None:
+            return None
+        seconds = deadline - perf_counter()
+        if seconds <= 0:
+            raise AnalysisError("The interactive Gemini request timed out. Try again shortly.", "timeout")
+        return seconds
+
     uploaded = []
     try:
         use_files = len(text_size.encode()) + sum(4 * math.ceil(len(item.data) / 3) for item in media) > INLINE_LIMIT
@@ -189,7 +197,13 @@ def generate(
         contents = [prompt, *make_parts(client, media, use_files, stop, uploaded)]
         for attempt in range(settings.retries + 1):
             try:
-                reservation = LIMITER.acquire(requested_model, estimate, settings.limits(options.model), stop)
+                available = remaining()
+                reservation = LIMITER.acquire(requested_model, estimate, settings.limits(options.model), stop,
+                                              max_wait=min(2.0, available) if available is not None else None)
+                available = remaining()
+                if available is not None:
+                    config.http_options = types.HttpOptions(timeout=max(1, int(available * 1000)),
+                                                           retry_options=types.HttpRetryOptions(attempts=1))
             except LocalLimit as exc:
                 raise AnalysisError(str(exc), exc.kind) from None
             started_at = datetime.now(timezone.utc).isoformat()
@@ -208,6 +222,8 @@ def generate(
                     estimated_input_tokens=estimate, retry=attempt, error=str(failure),
                 ))
                 if not eligible or attempt == settings.retries or (delay is not None and delay > 60):
+                    raise failure from None
+                if deadline is not None and max(min(2 ** attempt, 20), delay or 0) >= deadline - perf_counter():
                     raise failure from None
                 if stop.wait(max(min(2 ** attempt, 20), delay or 0)):
                     raise Cancelled("Cancelled while waiting to retry.")

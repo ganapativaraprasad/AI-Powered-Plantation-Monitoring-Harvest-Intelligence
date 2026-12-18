@@ -467,6 +467,15 @@ def notifications(request: Request, user=Depends(user_required)):
     return list(request.app.state.db.notifications.find({"user_id": user["_id"]}).sort("created_at", -1).limit(50))
 
 
+@router.get("/notifications/page")
+def notification_page(request: Request, offset: int = Query(0, ge=0),
+                      limit: int = Query(10, ge=1, le=100), user=Depends(user_required)):
+    store = request.app.state.db.notifications
+    query = {"user_id": user["_id"]}
+    return {"items": list(store.find(query).sort([("created_at", -1), ("_id", 1)]).skip(offset).limit(limit)),
+            "total": store.count_documents(query)}
+
+
 @router.patch("/notifications/{ident}", status_code=204)
 def read_notice(ident: str, request: Request, user=Depends(user_required)):
     if not request.app.state.db.notifications.update_one(

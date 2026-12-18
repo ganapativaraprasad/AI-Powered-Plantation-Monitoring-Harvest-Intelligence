@@ -23,7 +23,9 @@ class RateLimiter:
 
     def acquire(
         self, key: str, tokens: int, limits: tuple[int, int, int], stop: Event,
+        max_wait: float | None = None,
     ) -> tuple[str, float]:
+        deadline = self.clock() + max_wait if max_wait is not None else None
         rpm, tpm, daily = limits
         if tokens > tpm:
             raise LocalLimit("Estimated input exceeds the local tokens-per-minute setting.", "request")
@@ -40,6 +42,8 @@ class RateLimiter:
                     events.append((now, tokens))
                     return key, now
                 wait = recent[0][0] + 60 - now
+            if deadline is not None and self.clock() + wait > deadline:
+                raise LocalLimit("Gemini request queue is busy. Retry this image shortly.", "busy")
             stop.wait(max(0.01, wait))
         raise Cancelled("Cancelled before the next Gemini request.")
 

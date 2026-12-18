@@ -1,4 +1,4 @@
-import { Facts, ValueHelp } from './farmers/tables'
+import { Facts, Pager, useLocalPage, ValueHelp } from './farmers/tables'
 import { t } from './language'
 import { isAxiosError } from 'axios'
 import { useState } from 'react'
@@ -67,6 +67,7 @@ export function Dashboard({user, telugu}: {user: User; telugu: boolean}) {
   const [selectedArea,setSelectedArea]=useState<Area>()
   const {data: areas, error, reload: reloadAreas} = useData<Area[]>('/areas')
   const {data, error: overviewError, reload: reloadOverview} = useData<Overview>('/overview?survey_date='+today(),0,loadOverview)
+  const areaPage=useLocalPage(areas||[])
   const manager = user.role==='manager'
   const heading = <Header title={telugu?(manager?'మేనేజర్ అవలోకనం':'పర్యవేక్షకుడి అవలోకనం'):(manager?t('Manager Overview'):t('Supervisor Overview'))}
     action={<Link className="button" to={manager?"/reviews":"/uploads"}>{t(manager?"Survey Reviews":"Start survey")} <ChevronRight size={18}/></Link>} intro={manager?t('See key updates from all areas and make harvest decisions.'):t('Track surveys, review AI results, and manage harvest requests.')}/>
@@ -98,16 +99,16 @@ export function Dashboard({user, telugu}: {user: User; telugu: boolean}) {
     ]}/>
     <div className={'dashboard-grid overview-grid '+(manager?'manager-overview':'')}>
       {manager?<Panel title={t("Area Summary")}>{areas.length?<div className="table-wrap"><table><thead><tr><th>{t("Area")}</th><th>{t("Fruit Check")}</th><th>{t("Harvest Status")}</th></tr></thead><tbody>
-        {areas.map(area=>{const snapshot=latest.get(area._id);const fruit=fruitStatus(snapshot);return <RecordTableRow key={area._id} onOpen={()=>setSelectedArea(area)}>
+        {areaPage.items.map(area=>{const snapshot=latest.get(area._id);const fruit=fruitStatus(snapshot);return <RecordTableRow key={area._id} onOpen={()=>setSelectedArea(area)}>
           <td><button type="button" className="text-button" onClick={()=>setSelectedArea(area)}>{area.name}</button></td>
-          <td>{fruit?.condition?<Badge value={fruit.condition}/>: '—'}</td><td>{snapshot?<Badge value={snapshot.state}/>:'—'}</td></RecordTableRow>})}</tbody></table></div>:<Empty>{t("No assigned areas.")}</Empty>}</Panel>:
+          <td>{fruit?.condition?<Badge value={fruit.condition}/>: '—'}</td><td>{snapshot?<Badge value={snapshot.state}/>:'—'}</td></RecordTableRow>})}</tbody></table></div>:<Empty>{t("No assigned areas.")}</Empty>}{areaPage.pager.total>10&&<Pager {...areaPage.pager}/>}</Panel>:
       <Panel title={t("Today’s Work")}><div className="work-list">{work.map(({icon:Icon,text,to})=><Link key={to} to={to}><span className="work-icon"><Icon size={19}/></span><div>{text}</div><ChevronRight size={17}/></Link>)}</div></Panel>}
       {manager?<Panel title={t("Pending Decisions")}>{data.pending.length?<div className="table-wrap"><table><thead><tr><th>{t("Area")}</th><th>{t("Selected Bunches")}</th><th>{t("Proposed Date")}</th><th>{t("Status")}</th></tr></thead><tbody>
         {data.pending.map(s=><RecordTableRow key={s._id} onOpen={()=>navigate('/surveys/'+s._id+'/decision')}>
           <td><Link to={'/surveys/'+s._id+'/decision'}>{s.area_name}</Link></td><td>{s.review?.candidate_ids?.length??0}</td><td>{prettyDate(s.review?.proposed_date)}</td><td><Badge value="pending"/></td></RecordTableRow>)}</tbody></table></div>:<Empty>{t("No requests are waiting.")}</Empty>}</Panel>:
       <Panel title={t("Area Status")}>
         {areas.length?<div className="table-wrap"><table className="area-status"><thead><tr><th>{t("Area")}</th><th>{t("Tree Count")}</th><th>{t("Tree Health")}</th><th>{t("Fruit Check")}</th><th>{t("Ready for Harvest")}</th></tr></thead><tbody>
-          {areas.map(area=>{const snapshot=latest.get(area._id);const fruit=fruitStatus(snapshot);return <RecordTableRow key={area._id}
+          {areaPage.items.map(area=>{const snapshot=latest.get(area._id);const fruit=fruitStatus(snapshot);return <RecordTableRow key={area._id}
             onOpen={()=>snapshot?navigate('/surveys/'+snapshot.survey_id):setSelectedArea(area)}>
             <td>{snapshot?<Link to={'/surveys/'+snapshot.survey_id}>{area.name}</Link>:
               <button type="button" className="text-button" onClick={()=>setSelectedArea(area)}>{area.name}</button>}</td>
@@ -116,6 +117,7 @@ export function Dashboard({user, telugu}: {user: User; telugu: boolean}) {
             <td>{fruit?<Badge value={fruit.readiness==='ready'?'yes':fruit.readiness==='not_ready'?'no':fruit.readiness}/>:'—'}</td>
           </RecordTableRow>})}
         </tbody></table></div>:<Empty>{t("No assigned areas.")}</Empty>}
+        {areaPage.pager.total>10&&<Pager {...areaPage.pager}/>}
       </Panel>}
     </div>
     {selectedArea&&<RecordDialog title={selectedArea.name} onClose={()=>setSelectedArea(undefined)}>
@@ -135,6 +137,7 @@ export function Areas() {
   const assignments=data||[]
   const supervisors=[...new Map(assignments.map(item=>[item.supervisor_id,item.supervisor_name]))]
   const filteredAreas=assignments.filter(item=>!supervisor||item.supervisor_id===supervisor)
+  const supervisorsPage=useLocalPage(supervisors.filter(([id])=>filteredAreas.some(item=>item.supervisor_id===id&&(!area||item._id===area))),supervisor+':'+area)
   return <>
     <Header title={t("Supervisors & Land Areas")} intro={t("View your supervisors and the land areas they manage.")} action={<LinkButton to="/areas/map">{t("Land map")}</LinkButton>}/>
     {!data?<Panel title={t("My Supervisors")}><Pending error={error} retry={reload}/></Panel>:<>
@@ -149,7 +152,7 @@ export function Areas() {
           <label>{t("Land area")}<select value={area} onChange={e=>setArea(e.target.value)}><option value="">{t("All areas")}</option>{filteredAreas.map(item=><option value={item._id} key={item._id}>{item.name}</option>)}</select></label>
         </div>
         {filteredAreas.length?<div className="table-wrap"><table><thead><tr><th>{t("Supervisor")}</th><th>{t("Assigned land areas")}</th><th>{t("Pending approvals")}</th><th>{t("Action")}</th></tr></thead><tbody>
-          {supervisors.map(([id,name])=>{
+          {supervisorsPage.items.map(([id,name])=>{
             const rows=filteredAreas.filter(item=>item.supervisor_id===id&&(!area||item._id===area))
             if(!rows.length)return null
             const count=requests&&requests.total<=requests.items.length?requests.items.filter(item=>rows.some(row=>row._id===item.area_id)).length:'—'
@@ -159,6 +162,7 @@ export function Areas() {
               <td><Link className="table-link" to={path}>{t("View areas")}</Link></td></RecordTableRow>
           })}
         </tbody></table></div>:<Empty>{t("No land areas have been assigned.")}</Empty>}
+        {supervisorsPage.pager.total>10&&<Pager {...supervisorsPage.pager}/>}
       </Panel>
     </>}
   </>

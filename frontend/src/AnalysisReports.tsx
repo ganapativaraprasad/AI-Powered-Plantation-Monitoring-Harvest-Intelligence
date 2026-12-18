@@ -4,7 +4,7 @@ import { isAxiosError } from 'axios'
 import { api, errorMessage, type User } from './api'
 import { t } from './language'
 import { Badge, Empty, Header, label, Panel, Pending, prettyDate, useData } from './shared'
-import { Facts, FilterBar, FilterInput, fmt, Pager, Table, useTable, type Page } from './farmers/tables'
+import { Facts, FilterBar, FilterInput, fmt, Pager, Table, useLocalPage, useTable, type Page } from './farmers/tables'
 import type { AnalysisReport, ReportKind, ReportStatus, SurveyDetail } from './types'
 
 export const reportTitles:Record<ReportKind,string>={tree:'Tree Count Report',health:'Fruit Health Report',harvest:'Harvest Report'}
@@ -199,6 +199,7 @@ export function AnalysisReportPanel({detail,kind,user,reload,summary=false}:{
 
 function ReportEvidence({report,surveyId,kind}:{report:AnalysisReport;surveyId:string;kind:'tree'|'health'}) {
   const view=kind==='tree'?'tree':'fruit'
+  const page=useLocalPage((report.items||[]).map(row=>({...row,_id:row.result_id})),surveyId+kind)
   const evidence=(id:string)=>'/surveys/'+surveyId+'/results?'+new URLSearchParams({view,result:id})
   return <>
     <Facts items={[
@@ -208,7 +209,7 @@ function ReportEvidence({report,surveyId,kind}:{report:AnalysisReport;surveyId:s
       ['Report notes',report.notes||'—'],
     ]}/>
     {kind==='tree'&&<p className="muted">{t('Counts cover the analyzed images. Overlapping views may count the same trees twice.')}</p>}
-    <Table items={(report.items||[]).map(row=>({...row,_id:row.result_id}))} rowTo={row=>evidence(row.result_id)} columns={[
+    <Table items={page.items} rowTo={row=>evidence(row.result_id)} columns={[
       {label:'Images',value:row=>row.images.join(', ')},
       ...(kind==='tree'?[{label:'Tree Count',numeric:true,value:(row:NonNullable<AnalysisReport['items']>[number])=>fmt(row.count)},
         {label:'Verified Oil Palm Count',numeric:true,value:(row:NonNullable<AnalysisReport['items']>[number])=>fmt(row.verified_oil_palm)},
@@ -216,6 +217,7 @@ function ReportEvidence({report,surveyId,kind}:{report:AnalysisReport;surveyId:s
         {[item.condition,item.validated_maturity,item.harvest_disposition].filter(Boolean).map(label).join(' · ')||'—'}</li>)}</ul>}]),
       {label:'Actions',value:row=><Link to={evidence(row.result_id)}>{t('View Result')}</Link>},
     ]}/>
+    {page.pager.total>10&&<Pager {...page.pager}/>}
   </>
 }
 

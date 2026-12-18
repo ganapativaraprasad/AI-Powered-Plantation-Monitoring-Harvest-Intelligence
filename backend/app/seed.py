@@ -2,6 +2,7 @@
 import argparse
 from datetime import date, timedelta
 from getpass import getpass
+from uuid import uuid4
 
 from .auth import DEMO_FARMER_USERNAMES, passwords
 from .database import connect, now, prepare
@@ -131,12 +132,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--custom-passwords", action="store_true", help="Prompt for distinct demo passwords.")
     parser.add_argument("--farmer-logins", action="store_true", help="Seed only the demo farmers, farms and farmer logins.")
+    parser.add_argument("--fresh-demo", action="store_true", help="Create a new database containing only the current seed.")
     args = parser.parse_args()
     settings = Settings()
     if settings.environment != "development":
         raise SystemExit("Demo seeding is available in development only.")
     if args.farmer_logins and args.custom_passwords:
         parser.error("--custom-passwords applies to the staff demo accounts.")
+    if args.fresh_demo and args.farmer_logins:
+        parser.error("--fresh-demo requires the full current seed.")
+    if args.fresh_demo:
+        settings.database = "plantation_demo_" + uuid4().hex[:12]
     demo_passwords = ()
     if args.custom_passwords:
         demo_passwords = tuple(getpass(f"Choose the {role} demo password (5+ characters): ")
@@ -150,6 +156,8 @@ def main():
             seed(db, *demo_passwords)
         seed_farmers(db)
         seed_farmer_logins(db)
+    if args.fresh_demo:
+        print(f"New demo database: {settings.database}. Set MONGODB_DATABASE to this name before starting FastAPI.")
     print("Seeded demo farmers, farms and farmer logins." if args.farmer_logins
           else "Seeded demo accounts, surveys, farmers and farms.")
 

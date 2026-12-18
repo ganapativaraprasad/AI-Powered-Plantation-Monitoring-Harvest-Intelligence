@@ -78,6 +78,15 @@ export function Pager({total,offset,limit,change,sizes=true}:{total:number;offse
   </div>
 }
 
+// Keep local lists paged without changing the selection or server-side totals.
+export function useLocalPage<T>(items:T[], resetKey='', size=10) {
+  const [state,setState]=useState({offset:0,limit:size,key:resetKey})
+  const limit=state.key===resetKey?state.limit:size
+  const offset=Math.min(state.key===resetKey?state.offset:0,Math.max(0,Math.ceil(items.length/limit)-1)*limit)
+  const change=(next:number,newLimit:number)=>setState({offset:next,limit:newLimit,key:resetKey})
+  return {items:items.slice(offset,offset+limit),pager:{total:items.length,offset,limit,change}}
+}
+
 export function useTable(path:string, extra:Filters={}, defaultSort='') {
   const [params,setParams]=useSearchParams()
   const applied=Object.fromEntries(params)

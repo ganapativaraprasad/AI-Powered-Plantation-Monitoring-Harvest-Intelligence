@@ -2,13 +2,16 @@
 
 from dataclasses import replace
 from types import SimpleNamespace
+from threading import Event
+from time import perf_counter
 from unittest import TestCase
 from unittest.mock import patch
 
-from analysis_pipeline import Result
+from analysis_pipeline import Result, Task, Target, analyze
 from config import AnalysisOptions, Settings
 from evaluation_service import evaluate
-from gemini_service import generation_models
+from gemini_service import AnalysisError, RequestLog, generation_models
+from rate_limiter import LocalLimit, RateLimiter
 from image_service import validate_upload
 from test_workflow import image_bytes, make_report
 
@@ -59,3 +62,50 @@ class PerformanceTests(TestCase):
             SimpleNamespace(name="models/imagen", supported_actions=["generateContent"]),
         ]
         self.assertEqual(generation_models(Settings()), {"gemini-3.5-flash-lite"})
+
+    @patch("analysis_pipeline.generate")
+    @patch("analysis_pipeline.new_client")
+    def test_interactive_transient_failure_uses_one_alternate_model(self, create, generate):
+        settings = Settings()
+        image = validate_upload(image_bytes(), "fixture.jpg", settings)
+        options = AnalysisOptions("gemini-3.5-flash-lite", "Standard", "low", "high",
+                                  fallback_model="gemini-3.1-flash-lite")
+        seen = []
+        def reply(*args, **kwargs):
+            model = args[5].model
+            seen.append((model, kwargs["deadline"], args[6].retries))
+            if len(seen) == 1:
+                args[-1].append(RequestLog("Primary", model, None, "today", 1, error="503"))
+                raise AnalysisError("Temporarily unavailable.", "transient")
+            log = RequestLog("Primary", model, model, "today", 1, raw_json=make_report(image).model_dump_json())
+            args[-1].append(log)
+            return log
+        generate.side_effect = reply
+        start = perf_counter()
+        result = analyze(Task(Target((image,)), options), settings, Event())
+        self.assertIsNone(result.error)
+        self.assertEqual([row[0] for row in seen], [options.model, options.fallback_model])
+        self.assertLessEqual(seen[0][1], start + 30)
+        self.assertLessEqual(seen[1][1], start + 61)
+        self.assertTrue(all(row[2] == 0 for row in seen))
+        self.assertEqual(result.serving_model, options.fallback_model)
+        self.assertEqual(len(result.requests), 2)
+
+    @patch("analysis_pipeline.generate")
+    @patch("analysis_pipeline.new_client")
+    def test_interactive_auth_failure_does_not_retry_another_model(self, create, generate):
+        settings = Settings()
+        image = validate_upload(image_bytes(), "fixture.jpg", settings)
+        options = AnalysisOptions("gemini-3.5-flash-lite", "Standard", "low", "high",
+                                  fallback_model="gemini-3.1-flash-lite")
+        generate.side_effect = AnalysisError("Unauthorized.", "auth")
+        result = analyze(Task(Target((image,)), options), settings, Event())
+        self.assertEqual(result.error_kind, "auth")
+        self.assertEqual(generate.call_count, 1)
+
+    def test_rate_limiter_does_not_wait_a_minute_for_interactive_request(self):
+        limiter = RateLimiter(clock=lambda: 100.0)
+        limiter.acquire("model", 10, (1, 100, 10), Event())
+        with self.assertRaises(LocalLimit) as error:
+            limiter.acquire("model", 10, (1, 100, 10), Event(), max_wait=2)
+        self.assertEqual(error.exception.kind, "busy")

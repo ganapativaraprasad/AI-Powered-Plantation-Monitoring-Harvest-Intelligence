@@ -11,6 +11,7 @@ from threading import Event, Thread
 from time import perf_counter
 from uuid import uuid4
 from pathlib import Path
+from typing import Callable
 
 from pydantic import ValidationError
 
@@ -76,6 +77,8 @@ class Task:
     evaluation_task: str | None = None
     reference_catalog: tuple = ()
     source_region: dict | None = None
+    deadline: float | None = None
+    progress: Callable[[str, str | None], None] | None = None
 
 
 @dataclass
@@ -124,7 +127,7 @@ class Result:
     @property
     def serving_model(self) -> str | None:
         for request in reversed(self.requests):
-            if request.stage in {"Primary", "Primary synthesis"} and request.raw_json:
+            if request.stage in {"Primary", "Primary synthesis"} and request.raw_json and not request.error:
                 return request.serving_model
         return None
 
@@ -376,6 +379,12 @@ def needs_verification(report, flags, options, localized):
 def analyze(task: Task, settings: Settings, stop: Event) -> Result:
     target, options = task.target, task.options
     start = perf_counter()
+    interactive = options.profile == "Standard" and not options.tuned_endpoint
+    deadline = (task.deadline if task.deadline is not None else start + 60) if interactive else None
+    if interactive:
+        settings = replace(settings, retries=0)
+    fallback_used = False
+    active_model = options.model
     result = Result(
         target.image_id, target.filename, tuple(image.image_id for image in target.images),
         datetime.now(timezone.utc).isoformat(), options, harvest_context=task.harvest_context,
@@ -384,6 +393,10 @@ def analyze(task: Task, settings: Settings, stop: Event) -> Result:
     try:
         if stop.is_set():
             raise Cancelled("Cancelled before starting this target.")
+        if deadline is not None and deadline - perf_counter() < 1:
+            raise AnalysisError("The interactive Gemini request timed out. Try again shortly.", "timeout")
+        if task.progress:
+            task.progress("Preparing fruit images", None)
         if not target.images:
             raise ValueError("No target images were selected.")
         if options.isolate_roi:
@@ -394,7 +407,7 @@ def analyze(task: Task, settings: Settings, stop: Event) -> Result:
             crop = isolate_bunch(initial, box, settings)
             region = {'parent_image_id': initial.image_id, 'parent_filename': initial.filename, 'source_pixels': box}
             return analyze(replace(task, target=Target((crop,)), source_region=region,
-                                   options=replace(options, isolate_roi=False, split_bunches=False, crop_mode='Off', roi=None)), settings, stop)
+                                   options=replace(options, isolate_roi=False, split_bunches=False, crop_mode='Off', roi=None), deadline=deadline), settings, stop)
         if not task.references and task.reference_catalog and options.auto_references and options.customization != STANDARD and not options.tuned_endpoint:
             examples = load_examples(task.reference_catalog, (*target.images, *task.history), settings)
             task = replace(task, references=examples)
@@ -455,7 +468,8 @@ def analyze(task: Task, settings: Settings, stop: Event) -> Result:
         grounding = "" if options.customization == STANDARD else research_context()
         taxonomy = taxonomy_prompt(task.evaluation_task)
         verified_ready = bool(not context_flags and context.capture_date and context.capture_date == context.verified_ready_on)
-        client_context = new_client(settings, options.tuned_endpoint) if options.tuned_endpoint else new_client(settings)
+        timeout = 30_000 if interactive else 90_000
+        client_context = new_client(settings, options.tuned_endpoint, timeout=timeout)
         with client_context as client:
             def pass_once(stage: str, pass_client, pass_options, prior_report=None) -> tuple[FruitAnalysis, list[str]]:
                 custody_flags = []
@@ -507,10 +521,38 @@ def analyze(task: Task, settings: Settings, stop: Event) -> Result:
                     available_refs = set(ref_ids)
                     if prior is not None:
                         available_refs = {ref for item in prior for ref in item["reference_images_used"]} & available_refs
+                    nonlocal fallback_used, active_model
                     start_logs = len(result.requests)
+                    def call(chosen, end):
+                        if task.progress:
+                            task.progress("Verifying fruit findings" if prior_report is not None else "Waiting for Gemini fruit analysis", chosen.model)
+                        if end is not None and end - perf_counter() < 1:
+                            raise AnalysisError("The interactive Gemini request timed out. Try again shortly.", "timeout")
+                        kwargs = {"system_instruction": instruction}
+                        if end is not None:
+                            kwargs["deadline"] = end
+                        log = generate(pass_client, prompt, payload, SCHEMA, label, chosen, settings, stop, result.requests, **kwargs)
+                        try:
+                            return parse(log)
+                        except AnalysisError as exc:
+                            log.error = str(exc)
+                            raise
+
                     try:
-                        log = generate(pass_client, prompt, payload, SCHEMA, label, pass_options, settings, stop, result.requests,
-                                       system_instruction=instruction)
+                        chosen = replace(pass_options, model=active_model) if prior_report is None and interactive else pass_options
+                        fallback = (interactive and prior_report is None and not fallback_used and
+                                    options.fallback_model and options.fallback_model != chosen.model)
+                        end = min(deadline, perf_counter() + 28) if fallback else deadline
+                        try:
+                            report = call(chosen, end)
+                        except AnalysisError as exc:
+                            if not fallback or exc.kind not in {"transient", "timeout", "model", "empty", "schema", "busy"}:
+                                raise
+                            fallback_used = True
+                            active_model = options.fallback_model
+                            if task.progress:
+                                task.progress("Switching to another Gemini model", active_model)
+                            report = call(replace(chosen, model=active_model), deadline)
                     finally:
                         if prior is None:
                             for attempt in result.requests[start_logs:]:
@@ -518,7 +560,6 @@ def analyze(task: Task, settings: Settings, stop: Event) -> Result:
                             if len(result.requests) > start_logs:
                                 known = {row['source_id'] for row in result.references}
                                 result.references.extend(row for row in ref_records if row['source_id'] not in known)
-                    report = parse(log)
                     if report.harvest_readiness == "ready" and not (verified_ready or visual_context.get("local_harvest_grading_criteria")):
                         custody_flags.append("Ready requires a verified applicable grading protocol or readiness record.")
                     if report.ripening_condition in {"early_suspected", "irregular_suspected"} and not (
@@ -567,10 +608,12 @@ def analyze(task: Task, settings: Settings, stop: Event) -> Result:
                          and bool(distinct_bunch_boxes(report.bunch_regions, target.images[0])))
             if options.verify and subject_status(report) in {"assessed", "flower"} and needs_verification(report, result.flags, options, localized):
                 try:
-                    chosen = options.verification_model if not options.tuned_endpoint else None
+                    chosen = (options.verification_model or active_model) if interactive else (options.verification_model if not options.tuned_endpoint else None)
                     verify_options = replace(options, model=chosen) if chosen else options
                     if chosen and options.thinking != 'default' and not verify_options.thinking_parameter:
                         raise AnalysisError('The verification model does not support the selected thinking setting.', 'model')
+                    if deadline is not None and deadline - perf_counter() < 10:
+                        raise AnalysisError("Time budget reached. Review the primary assessment if additional evidence is needed.", "timeout")
                     result.verification, verification_flags = pass_once('Independent verification', client, verify_options,
                                                                          result.assessment)
                     result.flags.extend(f"Verification: {issue}" for issue in verification_flags)
@@ -593,17 +636,21 @@ def analyze(task: Task, settings: Settings, stop: Event) -> Result:
                 def inspect(box):
                     cropped = isolate_bunch(image, box, settings)
                     region = {'parent_image_id': image.image_id, 'parent_filename': image.filename, 'source_pixels': box}
-                    child_options = replace(options, split_bunches=False, crop_mode='Off', roi=None, isolate_roi=False)
+                    child_options = replace(options, model=active_model, fallback_model=None if fallback_used else options.fallback_model,
+                                            split_bunches=False, crop_mode='Off', roi=None, isolate_roi=False)
                     # Only the photo date is shared. Field records may refer to a different bunch.
                     return analyze(Task(Target((cropped,)), child_options, task.references,
                                         harvest_context=HarvestContext(capture_date=context.capture_date),
                                         analysis_mode='Individual bunch', reference_catalog=task.reference_catalog,
-                                        source_region=region), settings, stop)
+                                        source_region=region, deadline=deadline, progress=task.progress), settings, stop)
 
                 width = 1 if options.profile == 'Deep Analysis' else 2
                 with ThreadPoolExecutor(max_workers=width) as pool:
                     for i in range(0, len(boxes), width):
                         if stop.is_set():
+                            break
+                        if deadline is not None and deadline - perf_counter() < 10:
+                            result.flags.append("Time budget reached before all bunches could be inspected. Analyze remaining bunches individually.")
                             break
                         batch = list(pool.map(inspect, boxes[i:i + width]))
                         result.individual_bunches.extend(batch)
