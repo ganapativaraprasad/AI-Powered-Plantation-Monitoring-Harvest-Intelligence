@@ -1,5 +1,5 @@
 import { t, isTelugu } from './language'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, ArrowRight, Inbox, LoaderCircle, type LucideIcon } from 'lucide-react'
 import { api, errorMessage, readTimeout } from './api'
@@ -26,6 +26,7 @@ export function useData<T>(path: string, interval = 0, fetchData: DataLoader<T> 
   const [state, setState] = useState<RequestState<T>>()
   const [version, setVersion] = useState(0)
   useEffect(() => {
+    if(!path)return
     const controller = new AbortController()
     let busy = false
     async function load() {
@@ -69,6 +70,32 @@ export function LinkButton({to, children}: {to: string; children: ReactNode}) {
 export function Panel({title, children, sub}: {title: string; children: ReactNode; sub?: string}) {
   return <section className="panel"><div className="panel-title"><h2>{t(title)}</h2>{sub && <p>{t(sub)}</p>}</div>{children}</section>
 }
+export function RecordTableRow({children,onOpen}:{children:ReactNode;onOpen?:()=>void}) {
+  return <tr className={onOpen?'record-row':undefined} onClick={onOpen?event=>{
+    const target=event.target
+    if(event.defaultPrevented||!(target instanceof Element)||
+      target.closest('a, button, input, select, textarea, label, summary, [role="button"], [contenteditable], form')||
+      window.getSelection()?.toString())return
+    onOpen()
+  }:undefined}>{children}</tr>
+}
+
+export function RecordDialog({title,onClose,children}:{title:string;onClose:()=>void;children:ReactNode}) {
+  const dialog=useRef<HTMLDialogElement>(null)
+  const id=useId()
+  useEffect(()=>{
+    const element=dialog.current
+    element?.showModal()
+    return ()=>element?.close()
+  },[])
+  return <dialog className="value-dialog record-dialog" ref={dialog} aria-labelledby={id}
+    onCancel={event=>{event.preventDefault();onClose()}}>
+    <h2 id={id}>{t(title)}</h2>
+    {children}
+    <div className="actions"><button type="button" className="button secondary" onClick={onClose}>{t('Close details')}</button></div>
+  </dialog>
+}
+
 export function Thumb({survey, image}: {survey: string; image: ImageRecord}) {
   const [url,setUrl] = useState('')
   const [error,setError] = useState(false)

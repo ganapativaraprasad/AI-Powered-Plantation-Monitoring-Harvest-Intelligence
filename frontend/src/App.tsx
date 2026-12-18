@@ -5,6 +5,7 @@ import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from
 import { api, login, logout, refreshSession, errorMessage, type User } from './api'
 import { Areas, Dashboard, SurveyList } from './Dashboard'
 import { SurveyPage } from './Survey'
+import { AnalysisReports, reportPath, reportTitles } from './AnalysisReports'
 import { Empty, Header, Panel, Pending, label, prettyDate, useData } from './shared'
 import type { Notice } from './types'
 
@@ -37,7 +38,7 @@ function SignIn({signed}: {signed:(u:User)=>void}){
   }
   return <main className="login-page"><div className="login-card"><div className="login-head"><Brand/><button type="button" className="button secondary" onClick={()=>{setLanguage(!te);switchLogin(!te)}}>{te?"English":"తెలుగు"}</button></div><h1>{t("Sign in")}</h1><p>{t("Open your plantation workspace.")}</p>
     <form className="form" onSubmit={submit}>
-      <label>{t("Email, Farmer ID or demo username")}<input name="email" type="text" required autoComplete="username" autoCapitalize="none" spellCheck={false}/></label>
+      <label>{t("Username, email or Farmer ID")}<input name="email" type="text" required autoComplete="username" autoCapitalize="none" spellCheck={false}/></label>
       <label>{t("Password")}<input name="password" type="password" required autoComplete="current-password"/></label>
       {error&&<p className="alert" role="alert">{error}</p>}
       <button className="button" disabled={pending}>{pending?t('Signing in…'):t('Continue')} <ArrowRight size={17}/></button>
@@ -61,7 +62,11 @@ function Notifications(){
       {error||!data?<Pending error={error} retry={reload}/>:data.length?<div className="work-list">
         {data.map(notice=><div className="notice-row" key={notice._id}>
           <span className="work-icon"><Bell size={17}/></span>
-          <div><Link to={'/surveys/'+notice.survey_id}>{notice.status?notice.subject+' · '+label(notice.status):notice.message}</Link><small>{prettyDate(notice.created_at)}</small></div>
+          <div><Link to={notice.report_kind
+            ?reportPath(notice.survey_id,notice.report_kind,notice.report_kind==='harvest'&&notice.status==='submitted')
+            :'/surveys/'+notice.survey_id}>
+            {notice.report_kind?notice.subject+' · '+t(reportTitles[notice.report_kind])+' · '+label(notice.status):notice.status?notice.subject+' · '+label(notice.status):notice.message}
+          </Link><small>{prettyDate(notice.created_at)}</small></div>
           {!notice.read&&<button className="text-button" disabled={Boolean(updating)} onClick={()=>void markRead(notice)}>{t("Mark read")}</button>}
         </div>)}
       </div>:<Empty>{t("No notifications yet.")}</Empty>}
@@ -118,7 +123,9 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
       <button className="icon-button side-close" aria-label={t("Close navigation")} onClick={()=>setDrawer(false)}><X size={20}/></button>
       <nav aria-label={t("Main navigation")}>
         <small className="nav-caption">{t("Field work")}</small>{nav.map(([word,translation,to,Icon])=><NavLink end={to==='/'} to={to} key={to} className={({isActive})=>isActive||detailNav===to?'active':undefined} aria-current={detailNav===to?'page':undefined}><Icon size={16}/>{telugu?translation:word}</NavLink>)}
-        {!farmer&&<><small className="nav-caption">{t("Records")}</small><NavLink to="/history"><FileText size={16}/>{telugu?'నివేదికలు':t('Reports')}</NavLink></>}
+        <small className="nav-caption">{t("Records")}</small>
+        <NavLink to="/analysis-reports"><FileText size={16}/>{t('Analysis Reports')}</NavLink>
+        {!farmer&&<NavLink to="/history"><FileText size={16}/>{telugu?'నివేదికలు':t('Reports')}</NavLink>}
       </nav>
     </aside>
     <div className="workspace">
@@ -148,6 +155,7 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
           {manager&&<Route path="/decisions" element={<SurveyList kind="decisions"/>}/>}
           {manager&&<Route path="/plans" element={<SurveyList kind="plans"/>}/>}
           {!farmer&&<Route path="/history" element={<SurveyList kind="reports"/>}/>}
+          <Route path="/analysis-reports" element={<AnalysisReports user={user}/>}/>
           <Route path="/surveys/:id/:step?" element={<SurveyPage user={user}/>}/>
           <Route path="/notifications" element={<Notifications/>}/>
           <Route path="*" element={<Navigate to="/" replace/>}/>
@@ -163,12 +171,13 @@ function ActivateFarmer({secret,close}:{secret:string;close:()=>void}) {
     const fields=new FormData(e.currentTarget), password=fields.get('password')
     if(password!==fields.get('confirm')){setError(t('The passwords must match.'));return}
     setBusy(true)
-    try{await api.post('/auth/activate-farmer',{token:secret,password});setReady(true)}
+    try{await api.post('/auth/activate-farmer',{token:secret,username:fields.get('username'),password});setReady(true)}
     catch(err){setError(errorMessage(err))}finally{setBusy(false)}
   }
   return <main className="login-page"><div className="login-card"><Brand/><h1>{t('Activate Farmer Account')}</h1>
-    {ready?<><p>{t('Account activated. Sign in with your email or Farmer ID.')}</p><button className="button" onClick={close}>{t('Sign in')}</button></>:
+    {ready?<><p>{t('Account activated. Sign in with your username, email or Farmer ID.')}</p><button className="button" onClick={close}>{t('Sign in')}</button></>:
     <form className="form" onSubmit={e=>void activate(e)}>
+      <label>{t('Username')}<input name="username" required minLength={3} maxLength={30} autoComplete="username" autoCapitalize="none" spellCheck={false}/></label>
       <label>{t('New Password')}<input name="password" type="password" minLength={5} maxLength={256} autoComplete="new-password" required/></label>
       <label>{t('Confirm Password')}<input name="confirm" type="password" minLength={5} maxLength={256} autoComplete="new-password" required/></label>
       {error&&<p className="alert" role="alert">{error}</p>}<button className="button" disabled={busy}>{t('Activate')}</button>

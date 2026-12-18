@@ -249,7 +249,11 @@ def farmer_details(db, row, today):
     farms = list(db.farms.find(query, {"land_acres": 1, "status": 1}))
     harvests = history_rows(db, row)
     kept = {key: value for key, value in row.items() if key not in PROJECTION}
-    kept["account_active"] = bool(db.users.find_one({"_id": row["user_id"], "active": True}, {"_id": 1}))
+    account = db.users.find_one({"_id": row["user_id"], "active": True, "role": "farmer",
+                                 "organization_id": row["organization_id"]}, {"username": 1})
+    kept["account_active"] = bool(account)
+    if account:
+        kept["username"] = account.get("username", row["user_id"])
     return {"farmer": kept, "summary": {**harvest_metrics(harvests, today), "farms": len(farms),
             "active_farms": sum(item["status"] == "active" for item in farms),
             "land_acres": sum(item["land_acres"] for item in farms), "verified_count": latest_count(db, query),
@@ -503,7 +507,7 @@ def farm_activity(ident: str, resource: Literal["sections", "surveys", "images",
                       {"$match": {"$expr": {"$eq": ["$survey_id", "$$survey"]}}}, {"$sort": {"created_at": -1}},
                       {"$limit": 1}, {"$project": {"status": 1}}], "as": "latest"}},
                   {"$set": {"analysis_status": {"$first": "$latest.status"}, "image_count": {"$size": "$images"}}},
-                  {"$unset": ["latest", "history"]}]
+                  {"$unset": ["latest", "history", "reports"]}]
         return {"items": list(db.surveys.aggregate(stages)), "total": db.surveys.count_documents(match)}
     if resource != "images":
         match.update(field_filters(request, ("kind", "state", "analysis_status"), ("_id",)))

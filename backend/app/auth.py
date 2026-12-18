@@ -1,5 +1,6 @@
 from datetime import timedelta
 from hashlib import sha256
+from re import fullmatch
 from secrets import compare_digest, token_urlsafe
 from uuid import uuid4
 
@@ -14,6 +15,8 @@ from pymongo.errors import DuplicateKeyError
 
 from .database import now
 from .ownership import farmer_record, staff
+
+DEMO_FARMER_USERNAMES = ("farmer", "farmer2", "farmer3")
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 passwords = PasswordHasher()
@@ -102,13 +105,19 @@ def login(data: Login, request: Request, response: Response):
     origin_check(request)
     db = request.app.state.db
     settings = request.app.state.settings
-    user = db.users.find_one({"active": True, "$or": [{"email": data.email.strip().lower()}, {"_id": data.email.strip().upper(), "role": "farmer"}]})
+    identifier = data.email.strip().lower()
+    user = db.users.find_one({"active": True, "$or": [
+        {"email": identifier}, {"_id": identifier.upper(), "role": "farmer"},
+        {"username": identifier, "role": "farmer"},
+    ]})
+    if user and user.get("demo_farmer") and settings.environment != "development":
+        user = None
     try:
         passwords.verify(user["password_hash"] if user else dummy, data.password)
     except VerificationError:
-        raise HTTPException(401, "Email or password is incorrect.") from None
+        raise HTTPException(401, "Login or password is incorrect.") from None
     if not active_account(db, user):
-        raise HTTPException(401, "Email or password is incorrect.")
+        raise HTTPException(401, "Login or password is incorrect.")
     nonce = token_urlsafe(32)
     session = {"_id": uuid4().hex, "user_id": user["_id"], "refresh_hash": digest(nonce),
                "expires": now() + timedelta(days=settings.refresh_days)}
@@ -154,6 +163,7 @@ def me(user=Depends(user_required)):
 class Activation(BaseModel):
     token: str = Field(min_length=40, max_length=200)
     password: str = Field(min_length=5, max_length=256)
+    username: str | None = Field(default=None, max_length=30)
 
 
 @router.post("/farmer-invitations/{ident}", status_code=201)
@@ -192,9 +202,21 @@ def activate_farmer(data: Activation, request: Request):
     if not user or not db.farmers.find_one({"_id": user["_id"], "status": "active",
                                           "organization_id": user["organization_id"]}):
         raise HTTPException(422, "This activation link has expired or already been used.")
-    if not db.users.update_one({**selector, "_id": user["_id"]}, {"$set": {
-        "active": True, "password_hash": passwords.hash(data.password),
-    }, "$unset": {"invitation_hash": "", "invitation_expires": ""}}).modified_count:
+    fields = {"active": True, "password_hash": passwords.hash(data.password)}
+    if data.username is not None:
+        username = data.username.strip().lower()
+        if not fullmatch(r"[a-z0-9][a-z0-9._-]{2,29}", username):
+            raise HTTPException(422, "Use 3–30 letters, numbers, dots, underscores or hyphens for the username.")
+        if username.startswith("frm-") or username in ("supervisor", "manager", *DEMO_FARMER_USERNAMES):
+            raise HTTPException(409, "This username is unavailable.")
+        fields["username"] = username
+    try:
+        result = db.users.update_one({**selector, "_id": user["_id"]}, {
+            "$set": fields, "$unset": {"invitation_hash": "", "invitation_expires": ""},
+        })
+    except DuplicateKeyError:
+        raise HTTPException(409, "This username is unavailable.") from None
+    if not result.modified_count:
         raise HTTPException(422, "This activation link has expired or already been used.")
     db.farmers.update_one({"_id": user["_id"]}, {"$push": {"history": {
         "action": "activate", "at": now(), "user_id": user["_id"],

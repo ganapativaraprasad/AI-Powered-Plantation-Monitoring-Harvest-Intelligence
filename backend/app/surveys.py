@@ -26,6 +26,7 @@ class NewSurvey(BaseModel):
     section_id: str | None = None
     survey_date: date
     notes: str = Field("", max_length=3000)
+    analysis_mode: Literal["tree", "fruit", "both"] | None = None
 
 
 class Decision(BaseModel):
@@ -51,13 +52,14 @@ def area_scope(user):
     return {**organization_scope(user), user["role"] + "_id": user["_id"]}
 
 
-def survey_notice(db, row, state, recipients):
+def survey_notice(db, row, state, recipients, report_kind=None):
     stamp = now()
     for recipient in set(filter(None, recipients)):
         db.notifications.insert_one({"_id": uuid4().hex, **context(row), "user_id": recipient,
                                      "survey_id": row["_id"], "status": state,
                                      "subject": row["area_name"], "message": f'{row["area_name"]} · Survey {state}',
-                                     "created_at": stamp, "read": False})
+                                     "created_at": stamp, "read": False,
+                                     **({"report_kind": report_kind} if report_kind else {})})
 
 
 def get_survey(db, ident, user):
@@ -80,6 +82,11 @@ def revise(db, survey, change):
 def editable(row):
     if row["state"] not in EDITABLE or row.get("running_job"):
         raise HTTPException(409, "This survey is currently locked for editing.")
+
+
+def require_analysis_mode(row, kind):
+    if row.get("analysis_mode") not in (None, "both", kind):
+        raise HTTPException(422, "This analysis type is outside the selected survey mode.")
 
 
 def candidates(db, row):
@@ -200,7 +207,7 @@ def surveys(request: Request, state: str | None = None, area: str | None = None,
         match = {"$regex": escape(q.strip()), "$options": "i"}
         query["$or"] = [{field: match} for field in ("_id", "area_name", "section", "supervisor_name", "state", "farmer_name", "farm_name")]
     store = request.app.state.db.surveys
-    return {"items": list(store.find(query).sort("updated_at", -1).skip(offset).limit(limit)),
+    return {"items": list(store.find(query, {"reports": 0}).sort("updated_at", -1).skip(offset).limit(limit)),
             "total": store.count_documents(query)}
 
 
@@ -233,6 +240,8 @@ def create(data: NewSurvey, request: Request, user=Depends(user_required)):
               "survey_date": data.survey_date.isoformat(), "notes": data.notes.strip(), "state": "draft",
               "source": "actual", "images": [], "review": {}, "history": [], "revision": 0,
               "created_at": now(), "updated_at": now()}
+    if data.analysis_mode:
+        survey["analysis_mode"] = data.analysis_mode
     request.app.state.db.surveys.insert_one(survey)
     return survey
 
@@ -241,6 +250,11 @@ def create(data: NewSurvey, request: Request, user=Depends(user_required)):
 def detail(ident: str, request: Request, user=Depends(user_required)):
     db = request.app.state.db
     row = get_survey(db, ident, user)
+    if user["role"] == "manager" and "reports" in row:
+        row["reports"] = {
+            kind: report for kind, report in row["reports"].items()
+            if row["manager_id"] == user["_id"] and report.get("submitted_at")
+        }
     return {"survey": row, "candidates": candidates(db, row),
             "results": list(db.results.find({"survey_id": ident}).sort("created_at", -1)),
             "job": db.jobs.find_one({"survey_id": ident}, sort=[("created_at", -1)])}
@@ -254,6 +268,7 @@ def upload(ident: str, request: Request, image: UploadFile = File(...),
     survey = get_survey(db, ident, user)
     capture_allowed(survey, user)
     editable(survey)
+    require_analysis_mode(survey, "tree" if view == "top" else "fruit")
     if not survey.get("farmer_id") or not survey.get("farm_id"):
         raise HTTPException(409, "Select a farmer and farm in a new survey to upload images.")
     active_destination(db, survey["farm_id"], survey["farmer_id"], user)
@@ -318,6 +333,8 @@ def decision(ident: str, data: Decision, request: Request, user=Depends(user_req
     row = get_survey(db, ident, user)
     notes = data.notes.strip()
     action = data.action
+    harvest = row.get("reports", {}).get("harvest")
+    saved_harvest = None
     if action == "submit_evidence":
         role(user, "farmer")
         capture_allowed(row, user)
@@ -326,21 +343,42 @@ def decision(ident: str, data: Decision, request: Request, user=Depends(user_req
             raise HTTPException(422, "Add field observations and upload at least one image.")
     elif action == "return_evidence":
         role(user, "supervisor")
+        if row.get("farm_id") and row["supervisor_id"] != user["_id"]:
+            raise HTTPException(403, "Only the assigned supervisor can request new evidence.")
         if row["state"] != "supervisor_review" or not notes:
             raise HTTPException(422, "Add a reason to request new evidence.")
     elif action in {"save_review", "submit"}:
         role(user, "supervisor")
+        require_analysis_mode(row, "fruit")
+        if row.get("running_job"):
+            raise HTTPException(409, "Wait for analysis to finish before saving or sending a report.")
+        if row.get("farm_id") and row["supervisor_id"] != user["_id"]:
+            raise HTTPException(403, "Only the assigned supervisor can send this harvest report.")
         if row["state"] != "supervisor_review":
             capture_allowed(row, user)
             editable(row)
             if row.get("author_role") == "farmer":
                 raise HTTPException(409, "Wait for the farmer to submit evidence.")
 
-        allowed = {item["id"] for item in candidates(db, row)}
-        if not set(data.candidate_ids) <= allowed:
+        allowed = {item["id"]: item for item in candidates(db, row)}
+        if not set(data.candidate_ids) <= allowed.keys():
             raise HTTPException(422, "Choose candidates supported by this survey's fruit evidence.")
         if action == "submit" and (not data.candidate_ids or not data.proposed_date or not notes):
             raise HTTPException(422, "Verify a candidate, add observations and propose a harvest date.")
+        if row.get("farm_id") and data.candidate_ids:
+            proposed = data.proposed_date.isoformat() if data.proposed_date else None
+            chosen = list(dict.fromkeys(data.candidate_ids))
+            if action == "submit":
+                matches = (harvest and harvest["status"] == "saved" and harvest["candidate_ids"] == chosen
+                           and harvest["proposed_date"] == proposed and harvest["notes"] == notes)
+                if row.get("analysis_mode") and not matches:
+                    raise HTTPException(409, "Save the harvest report before sending it for approval.")
+                if matches:
+                    saved_harvest = harvest
+            if saved_harvest is None:
+                saved_harvest = {"status": "saved", "saved_at": now(), "saved_by": user["name"], "notes": notes,
+                                 "candidate_ids": chosen, "proposed_date": proposed,
+                                 "candidates": [allowed[key] for key in chosen]}
     else:
         role(user, "manager")
         if row["manager_id"] != user["_id"]:
@@ -375,11 +413,21 @@ def decision(ident: str, data: Decision, request: Request, user=Depends(user_req
             survey["review"] = {"notes": notes, "candidate_ids": list(dict.fromkeys(data.candidate_ids)),
                                 "proposed_date": data.proposed_date.isoformat() if data.proposed_date else None,
                                 "verified_by": user["_id"], "verified_at": stamp}
+            if saved_harvest:
+                report = saved_harvest
+                if action == "submit":
+                    report = {**report, "status": "submitted", "submitted_at": stamp, "submitted_by": user["name"]}
+                survey.setdefault("reports", {})["harvest"] = report
         if action in {"manager_note", "approve", "reject", "recheck"}:
             survey["manager_notes"] = notes
         states = {"submit_evidence": "supervisor_review", "return_evidence": "recheck", "submit": "submitted", "approve": "approved", "reject": "rejected", "recheck": "recheck"}
         if action in states:
             survey["state"] = states[action]
+        if harvest and action in {"approve", "reject", "recheck"}:
+            survey["reports"]["harvest"] = {
+                **harvest, "status": states[action], "manager_notes": notes,
+                "decided_at": stamp, "decided_by": user["name"],
+            }
         if action == "approve":
             survey["plan"] = {"approved_date": data.approved_date.isoformat(), "approved_by": user["_id"],
                               "approved_at": stamp, "progress": "not_started"}
@@ -390,11 +438,15 @@ def decision(ident: str, data: Decision, request: Request, user=Depends(user_req
         survey["history"].append({"action": action, "notes": notes, "user": user["name"], "at": stamp})
     updated = revise(db, row, apply)
     if action == "submit":
-        survey_notice(db, row, "submitted", [row["manager_id"], row.get("farmer_id")])
+        survey_notice(db, row, "submitted", [row["manager_id"], row.get("farmer_id")],
+                      report_kind="harvest" if saved_harvest else None)
     elif action == "submit_evidence":
         survey_notice(db, row, "supervisor_review", [row["supervisor_id"]])
     elif action in {"approve", "reject", "recheck", "return_evidence"} or completion:
-        survey_notice(db, row, "completed" if completion else updated["state"], [row["supervisor_id"], row.get("farmer_id")])
+        survey_notice(db, row, "completed" if completion else updated["state"], [row["supervisor_id"], row.get("farmer_id")],
+                      report_kind="harvest" if harvest else None)
+    if user["role"] == "manager" and "reports" in updated:
+        updated["reports"] = {kind: report for kind, report in updated["reports"].items() if report.get("submitted_at")}
     return updated
 
 

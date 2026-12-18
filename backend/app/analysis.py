@@ -17,7 +17,7 @@ from backend.tree_count.telemetry import TreeTelemetry
 from .auth import role, user_required
 from .database import now
 from .engine import AnalysisError, LABELS, StoredEvaluation, evaluate, evaluate_harvest_time
-from .surveys import editable, get_survey, revise, stored_image
+from .surveys import editable, get_survey, require_analysis_mode, revise, stored_image
 from .ownership import capture_allowed, context, staff
 from .tree_counting import GeminiTreeProvider
 
@@ -45,16 +45,21 @@ class TreeRun(Run):
     retry_result_id: str | None = None
 
 
+class CombinedRun(BaseModel):
+    tree: TreeRun
+    fruit: Run
+
+
 def unlock_survey(db, job):
     db.surveys.update_one({"_id": job["survey_id"], "running_job": job["_id"]},
                           {"$unset": {"running_job": ""}, "$inc": {"revision": 1}, "$set": {"updated_at": now()}})
 
 
-def run_tree_job(app, job, specs, actor_id):
+def run_tree_job(app, job, specs, actor_id, combined=False):
     db = app.state.db
     job_id, survey_id = job["_id"], job["survey_id"]
     started = now()
-    if not db.jobs.update_one({"_id": job_id, "active": True, "status": "queued"},
+    if not combined and not db.jobs.update_one({"_id": job_id, "active": True, "status": "queued"},
                               {"$set": {"status": "running", "started_at": started}}).modified_count:
         return
 
@@ -128,25 +133,25 @@ def run_tree_job(app, job, specs, actor_id):
                                                     "$set": {"tree_stage": result["analysis_status"]}})
         status = "partial" if 0 < failed < len(specs) else "failed" if failed else "completed"
     finally:
-        try:
-            # Release the survey before publishing completion for results and retry.
-            unlock_survey(db, job)
-        finally:
-            finished = now()
-            db.jobs.update_one({"_id": job_id}, {"$set": {
-                "status": status, "active": False, "finished_at": finished,
-                "tree_stage": status,
-                "performance": {
-                    "total_seconds": round((finished - job["created_at"]).total_seconds(), 6),
-                    "queue_seconds": round((started - job["created_at"]).total_seconds(), 6),
-                    "worker_seconds": round(perf_counter() - worker_started, 6),
-                },
-            }})
+        if not combined:
+            try:
+                unlock_survey(db, job)
+            finally:
+                finished = now()
+                db.jobs.update_one({"_id": job_id}, {"$set": {
+                    "status": status, "active": False, "finished_at": finished, "tree_stage": status,
+                    "performance": {
+                        "total_seconds": round((finished - job["created_at"]).total_seconds(), 6),
+                        "queue_seconds": round((started - job["created_at"]).total_seconds(), 6),
+                        "worker_seconds": round(perf_counter() - worker_started, 6),
+                    },
+                }})
+    return status
 
 
-def run_job(app, job, specs, data, actor_id):
+def run_job(app, job, specs, data, actor_id, combined=False):
     if job["kind"] == "tree":
-        return run_tree_job(app, job, specs, actor_id)
+        return run_tree_job(app, job, specs, actor_id, combined)
     db = app.state.db
     db.jobs.update_one({"_id": job["_id"]}, {"$set": {"status": "running"}})
     failed = 0
@@ -190,17 +195,44 @@ def run_job(app, job, specs, data, actor_id):
     except Exception:
         status = "interrupted"
     finally:
-        db.jobs.update_one({"_id": job["_id"]}, {"$set": {"status": status, "active": False, "finished_at": now()}})
-        unlock_survey(db, job)
+        if not combined:
+            try:
+                unlock_survey(db, job)
+            finally:
+                db.jobs.update_one({"_id": job["_id"]}, {"$set": {"status": status, "active": False, "finished_at": now()}})
+    return status
 
 
-def submit(request, data, user, kind):
-    staff(user, "supervisor", "farmer")
-    app = request.app
+def run_combined_job(app, job, tree_specs, fruit_specs, data, actor_id):
     db = app.state.db
-    survey = get_survey(db, data.survey_id, user)
-    capture_allowed(survey, user)
-    editable(survey)
+    if not db.jobs.update_one({"_id": job["_id"], "status": "queued", "active": True},
+                              {"$set": {"status": "running", "phase": "tree", "started_at": now()}}).modified_count:
+        return
+    status = "interrupted"
+    try:
+        try:
+            tree_status = run_job(app, {**job, "kind": "tree"}, tree_specs, None, actor_id, combined=True)
+        except Exception:
+            tree_status = "interrupted"
+        db.jobs.update_one({"_id": job["_id"]}, {"$set": {"phase": "fruit", "tree_status": tree_status}})
+        fruit_status = run_job(app, {**job, "kind": "fruit"}, fruit_specs, data, actor_id, combined=True)
+        db.jobs.update_one({"_id": job["_id"]}, {"$set": {"fruit_status": fruit_status}})
+        if tree_status == fruit_status and tree_status != "partial":
+            status = tree_status
+        elif {tree_status, fruit_status} & {"completed", "partial"}:
+            status = "partial"
+        elif "failed" in (tree_status, fruit_status):
+            status = "failed"
+    finally:
+        try:
+            unlock_survey(db, job)
+        finally:
+            db.jobs.update_one({"_id": job["_id"]}, {"$set": {"status": status, "active": False, "finished_at": now()}})
+
+
+def plan_run(app, survey, data, kind):
+    db = app.state.db
+    require_analysis_mode(survey, kind)
     images = [stored_image(survey, key) for key in dict.fromkeys(data.image_ids)]
     if not images or any(item["view"] != ("top" if kind == "tree" else "close") for item in images):
         raise HTTPException(422, "Choose images from the matching category.")
@@ -232,18 +264,48 @@ def submit(request, data, user, kind):
         except AnalysisError as error:
             raise HTTPException(422 if error.kind == "model" else 503, str(error)) from None
     specs = [images] if data.mode == "multiview" and kind == "fruit" else [[item] for item in images]
-    job = {"_id": uuid4().hex, "survey_id": data.survey_id, "kind": kind, **context(survey), "image_ids": [image["_id"] for image in images], "status": "queued",
-           "active": True, "total": len(specs), "done": 0, "failed": 0, "created_at": now()}
+    return specs, data
+
+
+def queue_job(app, survey, kind, groups, worker, args, actor_id):
+    db = app.state.db
+    job = {"_id": uuid4().hex, "survey_id": survey["_id"], "kind": kind, **context(survey),
+           "image_ids": [image["_id"] for group in groups for image in group], "status": "queued",
+           "active": True, "total": len(groups), "done": 0, "failed": 0, "created_at": now()}
     revise(db, survey, lambda row: row.update(running_job=job["_id"]))
     try:
         db.jobs.insert_one(job)
-        app.state.executor.submit(run_job, app, job, specs, data, user["_id"])
+        app.state.executor.submit(worker, app, job, *args, actor_id)
     except (DuplicateKeyError, RuntimeError):
         db.jobs.update_one({"_id": job["_id"]}, {"$set": {"active": False, "status": "interrupted"}})
         db.surveys.update_one({"_id": survey["_id"], "running_job": job["_id"]},
                               {"$unset": {"running_job": ""}, "$inc": {"revision": 1}})
         raise HTTPException(409, "This survey already has an analysis or the worker is unavailable.") from None
     return job
+
+
+def submit(request, data, user, kind):
+    staff(user, "supervisor", "farmer")
+    app = request.app
+    survey = get_survey(app.state.db, data.survey_id, user)
+    capture_allowed(survey, user)
+    editable(survey)
+    specs, data = plan_run(app, survey, data, kind)
+    return queue_job(app, survey, kind, specs, run_job, (specs, data), user["_id"])
+
+
+@router.post("/analysis/both", status_code=202)
+def analyze_both(data: CombinedRun, request: Request, user=Depends(user_required)):
+    staff(user, "supervisor", "farmer")
+    if data.tree.survey_id != data.fruit.survey_id:
+        raise HTTPException(422, "Choose images from the same survey.")
+    app = request.app
+    survey = get_survey(app.state.db, data.tree.survey_id, user)
+    capture_allowed(survey, user)
+    editable(survey)
+    tree, _ = plan_run(app, survey, data.tree.model_copy(update={"mode": "batch"}), "tree")
+    fruit, fruit_config = plan_run(app, survey, data.fruit, "fruit")
+    return queue_job(app, survey, "both", tree+fruit, run_combined_job, (tree, fruit, fruit_config), user["_id"])
 
 
 @router.get("/fruit/models")

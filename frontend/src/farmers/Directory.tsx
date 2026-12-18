@@ -31,7 +31,8 @@ export function Farmers({user}:{user:User}) {
       <FilterInput label="Registration date to" name="registered_to" type="date" values={draft} change={setDraft}/>
     </FilterBar>
     <Panel title="Farmers">{error||!data?<Pending error={error} retry={reload}/>:<>
-      <Table items={data.items} onSort={controls.order} sort={controls.sort} direction={controls.direction} columns={[
+      <Table items={data.items} onSort={controls.order} sort={controls.sort} direction={controls.direction}
+        rowTo={row=>'/farmers/'+row._id} rowState={{directory:location.pathname+location.search}} columns={[
         {label:'Farmer ID',key:'_id',value:row=>profile(row,row._id)},{label:'Farmer Name',key:'name',value:row=>profile(row,row.name)},
         {label:'Mobile Number',key:'mobile',value:r=>r.mobile},{label:'Village',key:'village',value:r=>r.village},
         {label:'District',key:'district',value:r=>r.district},{label:'Farms',key:'farm_count',numeric:true,value:r=>r.farm_count},
@@ -113,7 +114,8 @@ export function FarmerProfile({user}:{user:User}) {
         <Panel title="Address Information"><Facts items={ [['State',farmer.state],['District',farmer.district],['Mandal',farmer.mandal],['Village',farmer.village],
           ['Residential Address',farmer.address||'—'],['Postal Code',farmer.postal_code||'—']] }/></Panel>
         <Panel title="Registration Information"><Facts items={ [['Registration Date',prettyDate(farmer.registered_date)],['Registered By',farmer.registered_name],
-          ['Account Status',t(farmer.account_active?'Activated':'Not activated')],['Last Updated By',farmer.updated_by],['Last Updated Date',prettyDate(farmer.updated_at)]] }/></Panel>
+          ['Account Status',t(farmer.account_active?'Activated':'Not activated')],['Username',farmer.username||'—'],
+          ['Last Updated By',farmer.updated_by],['Last Updated Date',prettyDate(farmer.updated_at)]] }/></Panel>
         <Panel title="Plantation Summary"><Facts items={ [['Total Farms',summary.farms],['Active Farms',summary.active_farms],['Total Land Area',fmt(summary.land_acres)+' '+t('acres')],
           ['Latest Verified Oil Palm Count',fmt(summary.verified_count?.count)],['Total Surveys',summary.surveys],['Total Completed Harvests',summary.completed_count],['Upcoming Approved Harvests',summary.upcoming]] }/></Panel>
       </div>
@@ -140,7 +142,8 @@ export function FarmList({farmerId,user}:{farmerId:string;user:User}) {
       <FilterInput label="Maximum area (acres)" name="land_to" type="number" values={draft} change={setDraft}/>
     </FilterBar>
     <Panel title="Farms">{error||!data?<Pending error={error} retry={reload}/>:<>
-      <Table items={data.items} onSort={controls.order} sort={controls.sort} direction={controls.direction} columns={[
+      <Table items={data.items} onSort={controls.order} sort={controls.sort} direction={controls.direction}
+        rowTo={farm=>'/farms/'+farm._id} columns={[
         {label:'Farm ID',key:'_id',value:r=>farmLink(r,r._id)},{label:'Farm Name',key:'name',value:r=>farmLink(r,r.name)},
         {label:'Location',key:'village',value:r=>r.village+', '+r.district},{label:'Land Area',key:'land_area',numeric:true,value:r=>fmt(r.land_area)+' '+t(r.land_unit)},
         {label:'Crop Type',key:'crop_type',value:r=>t(r.crop_type)},{label:'Sections',numeric:true,value:r=>r.sections.length},

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type User } from '../api'
 import { t } from '../language'
-import { Badge, Panel, Pending, prettyDate, today, useData } from '../shared'
+import { Badge, Panel, Pending, RecordDialog, prettyDate, today, useData } from '../shared'
 import { Field, FormActions, useDirtyForm } from './Directory'
 import { Facts, FilterBar, FilterInput, fmt, Indicators, Pager, Table, useTable, ValueHelp, type Harvest, type HarvestPage, type Selected } from './tables'
 
@@ -66,7 +66,7 @@ export function Harvests({farmerId,farmId,user,onChanged}:{farmerId:string;farmI
     {farmId&&user.role==='manager'&&<div className="actions registry-toolbar"><button className="button" onClick={()=>edit(true)}>{t('Record Historical Harvest')}</button></div>}
     {editing&&farmId&&<HarvestRecordForm key={editing===true?'new':editing._id} farmId={farmId} record={editing===true?undefined:editing} close={()=>{edit(undefined);select(undefined);reload();onChanged?.()}}/>}
     <Panel title="Harvest History">{error||!data?<Pending error={error} retry={reload}/>:<>
-      <Table items={data.items} onSort={controls.order} sort={controls.sort} direction={controls.direction} columns={[
+      <Table items={data.items} onSort={controls.order} sort={controls.sort} direction={controls.direction} onOpenRow={select} columns={[
         {label:'Harvest ID',key:'_id',value:r=><button className="text-button" onClick={()=>select(r)}>{r._id}</button>},
         {label:'Farm',key:'farm_name',value:r=><Link to={'/farms/'+r.farm_id+'/harvests'}>{r.farm_name||r.farm_id}</Link>},
         {label:'Section',key:'section',value:r=>r.section||'—'},
@@ -80,15 +80,15 @@ export function Harvests({farmerId,farmId,user,onChanged}:{farmerId:string;farmI
         {label:'Actions',value:r=><button className="text-button" onClick={()=>select(r)}>{t('View Details')}</button>},
       ]}/><Pager total={data.total} offset={controls.offset} limit={controls.limit} change={controls.turn}/>
     </>}</Panel>
-    {selection&&<Panel title="Harvest Details">
+    {selection&&<RecordDialog title="Harvest Details" onClose={()=>select(undefined)}>
       {harvest.error||!harvest.data?<Pending error={harvest.error} retry={harvest.reload}/>:<><Facts items={ [
         ['Harvest ID',harvest.data._id],['Farm',harvest.data.farm_name],['Actual Harvest Date',prettyDate(harvest.data.actual_date)],['Approved Harvest Date',prettyDate(harvest.data.approved_date)],
         ['Status',<Badge value={harvest.data.status}/>],['Harvest Quantity',fmt(harvest.data.quantity)+' '+t(harvest.data.unit||'')],
         ['Event Reference',harvest.data.event_reference],['Historical record note',harvest.data.notes]] }/>
         {harvest.data.survey_id&&<Link to={'/surveys/'+harvest.data.survey_id+(user.role==='manager'?'/decision':'/results')}>{t('View Survey')}</Link>}
-        {farmId&&user.role==='manager'&&harvest.data.source==='historical'&&<button className="button secondary" onClick={()=>edit(harvest.data)}>{t('Correct Historical Harvest')}</button>}</>}
-      <button type="button" className="text-button" onClick={()=>select(undefined)}>{t('Close details')}</button>
-    </Panel>}
+        {farmId&&user.role==='manager'&&harvest.data.source==='historical'&&<button className="button secondary"
+          onClick={()=>{edit(harvest.data);select(undefined)}}>{t('Correct Historical Harvest')}</button>}</>}
+    </RecordDialog>}
   </>
 }
 

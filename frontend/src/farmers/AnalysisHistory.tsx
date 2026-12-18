@@ -16,6 +16,8 @@ type AnalysisRow = Pick<Result, '_id'|'kind'|'analysis_status'|'created_at'|'rec
 
 const kinds:[string,string][]=[['tree','Tree counting'],['fruit','Fruit and harvest']]
 const statuses:[string,string][]=[['completed','Completed'],['failed','Failed']]
+const resultPath=(row:AnalysisRow)=>'/surveys/'+encodeURIComponent(row.survey_id)+'/results?'+
+  new URLSearchParams({view:row.kind,result:row._id})
 
 export function AnalysisHistory({farmerId}:{farmerId:string}) {
   const controls=useTable('/farmers/'+encodeURIComponent(farmerId)+'/analysis-history',{},'created_at')
@@ -38,7 +40,7 @@ export function AnalysisHistory({farmerId}:{farmerId:string}) {
     </FilterBar>
     <Panel title="AI Analysis History" sub={data?.timezone}>
       {error||!data?<Pending error={error} retry={reload}/>:<>
-        <Table items={data.items} sort={controls.sort} direction={controls.direction} onSort={controls.order} columns={[
+        <Table items={data.items} sort={controls.sort} direction={controls.direction} onSort={controls.order} rowTo={resultPath} columns={[
           {label:'Analysis Date',key:'created_at',value:row=>row.created_at?dateFormat?.format(new Date(row.created_at)):'—'},
           {label:'Farm Name',key:'farm_name',value:row=>row.farm_name||row.farm_id},
           {label:'Section',value:row=>row.section||'—'},
@@ -51,9 +53,7 @@ export function AnalysisHistory({farmerId}:{farmerId:string}) {
           {label:'Images',numeric:true,value:row=>fmt(row.image_count)},
           {label:'Result',value:row=>row.kind==='tree'?fmt(row.record?.total_tree_count):
             row.record?.validated_maturity?label(row.record.validated_maturity):'—'},
-          {label:'Actions',value:row=><Link className="table-link" to={
-            '/surveys/'+encodeURIComponent(row.survey_id)+'/results?'+new URLSearchParams({view:row.kind,result:row._id})
-          }>{t('View Result')}</Link>},
+          {label:'Actions',value:row=><Link className="table-link" to={resultPath(row)}>{t('View Result')}</Link>},
         ]}/>
         <Pager total={data.total} offset={controls.offset} limit={controls.limit} change={controls.turn}/>
       </>}

@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, errorMessage, type User } from '../api'
 import { t } from '../language'
-import { Badge, Empty, Header, LinkButton, Panel, Pending, prettyDate, Thumb, today, useData } from '../shared'
+import { Badge, Empty, Header, LinkButton, Panel, Pending, RecordDialog, prettyDate, Thumb, today, useData } from '../shared'
 import type { Job, Notice, Result, Survey } from '../types'
 import { Field, FormActions, useDirtyForm, useObjectPhoto } from './Directory'
 import { Harvests } from './Harvests'
@@ -10,6 +10,7 @@ import { Bread, Facts, FilterBar, FilterInput, fmt, Indicators, Pager, Table, us
   type Farm, type FarmerDetail, type FarmSurvey, type ImageRow, type Page, type Section, type Selected } from './tables'
 
 type FarmDetail={farm:Farm;summary:Farm}
+const FarmLandMap=lazy(()=>import('../SurveyAreas').then(module=>({default:module.FarmLandMap})))
 
 export function FarmPage({user}:{user:User}) {
   const {farmId,tab}=useParams()
@@ -27,20 +28,26 @@ export function FarmPage({user}:{user:User}) {
     <nav className="tabs workflow-tabs" aria-label={t('Farm profile')}>{tabs.map(([label,slug])=><Link key={label} className={location.pathname===path+slug?'active':''} aria-current={location.pathname===path+slug?'page':undefined} to={path+slug}>{t(label)}</Link>)}</nav>
     {tab==='surveys'?<FarmSurveys farm={farm} user={user}/>:tab==='sections'?<Sections farm={farm}/>:tab==='images'?<Images farm={farm}/>:
       tab==='analysis'?<Analysis farm={farm} user={user} onVerified={reload}/>:tab==='harvests'?<Harvests farmId={farm._id} farmerId={farm.farmer_id} user={user} onChanged={reload}/>:
+      <>{mine&&<Suspense fallback={<Pending/>}><FarmLandMap farm={farm}/></Suspense>}
       <Panel title="Farm Details"><Facts items={ [['Farm ID',farm._id],['Farmer ID',farm.farmer_id],['Farm Name',farm.name],['State',farm.state],['District',farm.district],['Mandal',farm.mandal],['Village',farm.village],
         ['Land Area',fmt(farm.land_area)+' '+t(farm.land_unit)],['Crop Type',t(farm.crop_type)],['Plantation Type',t(farm.plantation_type==='oil_palm'?'Oil Palm':'Mixed Plantation')],
-        ['Planting date or year',farm.planted||'—'],['Estimated Tree Count',fmt(farm.estimated_count)],['Latitude',farm.latitude],['Longitude',farm.longitude],['Farm Description',farm.description||'—']] }/></Panel>}
+        ['Planting date or year',farm.planted||'—'],['Estimated Tree Count',fmt(farm.estimated_count)],['Latitude',farm.latitude],['Longitude',farm.longitude],['Farm Description',farm.description||'—']] }/></Panel></>}
   </>
 }
 
 function Sections({farm}:{farm:Farm}) {
   const controls=useTable('/farms/'+farm._id+'/sections')
   const {data,error,reload}=useData<Page<Section>>(controls.url)
+  const [section,setSection]=useState<Section>()
+  const area=(row:Section)=>row.area?fmt(row.area)+' '+t(farm.land_unit):'—'
   return <Panel title="Sections">{error||!data?<Pending error={error} retry={reload}/>:<>
-    <Table items={data.items} columns={ [{label:'Section ID',value:r=>r._id},{label:'Section Name',value:r=>r.name},
-      {label:'Section Area',numeric:true,value:r=>r.area?fmt(r.area)+' '+t(farm.land_unit):'—'},{label:'Status',value:r=><Badge value={r.status}/>} ] }/>
+    <Table items={data.items} onOpenRow={setSection} columns={ [{label:'Section ID',value:r=>r._id},
+      {label:'Section Name',value:r=><button type="button" className="text-button" onClick={()=>setSection(r)}>{r.name}</button>},
+      {label:'Section Area',numeric:true,value:area},{label:'Status',value:r=><Badge value={r.status}/>} ] }/>
     <Pager total={data.total} offset={controls.offset} limit={controls.limit} change={controls.turn}/>
-  </>}</Panel>
+  </>}{section&&<RecordDialog title={section.name} onClose={()=>setSection(undefined)}>
+    <Facts items={ [['Section ID',section._id],['Farm',farm.name],['Section Area',area(section)],['Status',<Badge value={section.status}/>]] }/>
+  </RecordDialog>}</Panel>
 }
 
 const surveyStates:[string,string][]=[['draft','Draft'],['supervisor_review','Supervisor review'],['submitted','Submitted'],['recheck','Recheck'],['approved','Approved'],['rejected','Rejected']]
@@ -49,6 +56,7 @@ export function FarmSurveys({farm,user}:{farm?:Farm;user:User}) {
   const controls=useTable(farm?'/farms/'+farm._id+'/surveys':'/surveys',{},farm?'survey_date':'')
   const {data,error,reload}=useData<Page<FarmSurvey>>(controls.url)
   const path=farm?'/farms/'+farm._id:'/my-farms'
+  const surveyPath=(row:FarmSurvey)=>'/surveys/'+row._id+(row.state==='supervisor_review'&&user.role==='supervisor'?'/review':'')
   return <>
     {!farm&&<Header title="My Surveys"/>}
     {user.role!=='manager'&&<div className="actions registry-toolbar"><LinkButton to={farm?path+'/new-survey':'/farm-surveys/new'}>{t('Create Survey')}</LinkButton></div>}
@@ -57,12 +65,12 @@ export function FarmSurveys({farm,user}:{farm?:Farm;user:User}) {
       <FilterInput label="Review Status" name="state" values={controls.draft} change={controls.setDraft} options={surveyStates}/>
     </FilterBar>
     <Panel title="Surveys">{error||!data?<Pending error={error} retry={reload}/>:<>
-      <Table items={data.items} onSort={farm?controls.order:undefined} sort={controls.sort} direction={controls.direction} columns={ [
+      <Table items={data.items} onSort={farm?controls.order:undefined} sort={controls.sort} direction={controls.direction} rowTo={surveyPath} columns={ [
         {label:'Survey ID',key:'_id',value:r=><Link className="table-link" to={'/surveys/'+r._id}>{r._id}</Link>},
         {label:'Farm',value:r=>r.area_name},{label:'Section',value:r=>r.section||'—'},{label:'Survey Date',key:'survey_date',value:r=>prettyDate(r.survey_date)},
         {label:'Created By',value:r=>r.created_by_name||r.supervisor_name},{label:'Number of Images',numeric:true,value:r=>r.image_count??r.images.length},
         {label:'Analysis Status',value:r=>r.analysis_status?<Badge value={r.analysis_status}/>:'—'},
-        {label:'Review Status',key:'state',value:r=><Badge value={r.state}/>},{label:'Actions',value:r=><Link to={'/surveys/'+r._id+(r.state==='supervisor_review'&&user.role==='supervisor'?'/review':'')}>{t('View Survey')}</Link>},
+        {label:'Review Status',key:'state',value:r=><Badge value={r.state}/>},{label:'Actions',value:r=><Link to={surveyPath(r)}>{t('View Survey')}</Link>},
       ] }/><Pager total={data.total} offset={controls.offset} limit={controls.limit} change={controls.turn}/>
     </>}</Panel>
   </>
@@ -71,8 +79,11 @@ export function FarmSurveys({farm,user}:{farm?:Farm;user:User}) {
 function Images({farm}:{farm:Farm}) {
   const controls=useTable('/farms/'+farm._id+'/images',{},'image.uploaded_at')
   const {data,error,reload}=useData<Page<ImageRow>>(controls.url)
-  const [gallery,setGallery]=useState(false),[annotated,setAnnotated]=useState<ImageRow>()
-  const photo=useObjectPhoto(annotated?.annotation?.replace(/^\/api\/v1/,'')||'')
+  const [gallery,setGallery]=useState(false),[preview,setPreview]=useState<{row:ImageRow;annotated:boolean}>()
+  const photo=useObjectPhoto(preview?(preview.annotated?preview.row.annotation?.replace(/^\/api\/v1/,'')||'':
+    '/surveys/'+preview.row.survey_id+'/images/'+preview.row.image._id):'')
+  const openImage=(row:ImageRow)=>setPreview({row,annotated:false})
+  const openAnnotation=(row:ImageRow)=>setPreview({row,annotated:true})
   const {draft,setDraft}=controls
   const thumbnail=(row:ImageRow)=><Thumb survey={row.survey_id} image={row.image}/>
   return <>
@@ -87,20 +98,24 @@ function Images({farm}:{farm:Farm}) {
     <Panel title="Images"><button type="button" className="button secondary" onClick={()=>setGallery(!gallery)}>{t(gallery?'Table view':'Gallery view')}</button>
       {error||!data?<Pending error={error} retry={reload}/>:<>
         {gallery&&data.items.length?<div className="registry-gallery">{data.items.map(row=><figure key={row._id}>{thumbnail(row)}<figcaption>{row.image.name}
-          {row.annotation&&<button className="text-button" onClick={()=>setAnnotated(row)}>{t('Annotated image')}</button>}</figcaption></figure>)}</div>:
-        <Table items={data.items} sort={controls.sort} direction={controls.direction} onSort={controls.order} columns={ [
-          {label:'Preview',value:thumbnail},{label:'Image',key:'image.name',value:r=>r.image.name},
+          {row.annotation&&<button className="text-button" onClick={()=>openAnnotation(row)}>{t('Annotated image')}</button>}</figcaption></figure>)}</div>:
+        <Table items={data.items} sort={controls.sort} direction={controls.direction} onSort={controls.order} onOpenRow={openImage} columns={ [
+          {label:'Preview',value:thumbnail},{label:'Image',key:'image.name',value:r=><button type="button" className="text-button" onClick={()=>openImage(r)}>{r.image.name}</button>},
           {label:'Image Type',key:'image.view',value:r=>t(r.image.view==='top'?'Top view':'Close view')},
           {label:'Capture Date',key:'image.captured_on',value:r=>prettyDate(r.image.captured_on)},
           {label:'Upload Date',key:'image.uploaded_at',value:r=>prettyDate(r.image.uploaded_at)},{label:'Uploaded By',value:r=>r.image.uploader_name||'—'},
           {label:'Survey',key:'survey_id',value:r=><Link to={'/surveys/'+r.survey_id}>{r.survey_id}</Link>},
           {label:'Analysis Status',key:'analysis_status',value:r=><Badge value={r.analysis_status}/>},
-          {label:'Actions',value:r=>r.annotation?<button className="text-button" onClick={()=>setAnnotated(r)}>{t('Annotated image')}</button>:'—'},
+          {label:'Actions',value:r=>r.annotation?<button className="text-button" onClick={()=>openAnnotation(r)}>{t('Annotated image')}</button>:'—'},
         ] }/>}<Pager total={data.total} offset={controls.offset} limit={controls.limit} change={controls.turn}/>
       </>}
     </Panel>
-    {annotated&&<Panel title="Annotated image">{photo?<img className="registry-annotation" src={photo} alt={annotated.image.name}/>:<p>{t('Preview unavailable')}</p>}
-      <button className="text-button" onClick={()=>setAnnotated(undefined)}>{t('Close details')}</button></Panel>}
+    {preview&&<RecordDialog title={preview.annotated?t('Annotated image'):preview.row.image.name} onClose={()=>setPreview(undefined)}>
+      {photo?<img className="registry-annotation" src={photo} alt={preview.row.image.name}/>:<p>{t('Preview unavailable')}</p>}
+      <Facts items={ [['Image Type',t(preview.row.image.view==='top'?'Top view':'Close view')],
+        ['Capture Date',prettyDate(preview.row.image.captured_on)],
+        ['Survey',<Link to={'/surveys/'+preview.row.survey_id}>{preview.row.survey_id}</Link>]] }/>
+    </RecordDialog>}
   </>
 }
 
@@ -120,24 +135,28 @@ function VerifyCount({result,reload}:{result:FarmResult;reload:()=>void}) {
 }
 
 type FarmResult=Result & {survey_id:string;verification?:{count:number}}
+type FarmJob=Job & {survey_id:string;created_at:string}
+const resultPath=(row:FarmResult)=>'/surveys/'+row.survey_id+'/results?'+new URLSearchParams({view:row.kind,result:row._id})
 function Analysis({farm,user,onVerified}:{farm:Farm;user:User;onVerified:()=>void}) {
   const [jobs,setJobs]=useState(false)
+  const [selectedJob,setSelectedJob]=useState<FarmJob>()
   const controls=useTable('/farms/'+farm._id+(jobs?'/jobs':'/results'),{},'created_at')
   const result=useData<Page<FarmResult>>(jobs?'':controls.url,0,fetchPage<FarmResult>)
-  const job=useData<Page<Job & {survey_id:string;created_at:string}>>(jobs?controls.url:'',0,fetchPage<Job & {survey_id:string;created_at:string}>)
+  const job=useData<Page<FarmJob>>(jobs?controls.url:'',0,fetchPage<FarmJob>)
   const view=jobs?job:result
   return <>
-    <div className="actions registry-toolbar"><button className="button secondary" onClick={()=>{setJobs(!jobs);controls.clear()}}>{t(jobs?'Show Results':'Show Jobs')}</button></div>
+    <div className="actions registry-toolbar"><button className="button secondary" onClick={()=>{setJobs(!jobs);controls.clear()}}>{t(jobs?'Show Results':'Show Jobs')}</button>
+      <Link className="button secondary" to={'/analysis-reports?'+new URLSearchParams({farm_id:farm._id})}>{t('Saved reports')}</Link></div>
     <FilterBar controls={controls}>
       <ValueHelp label="Survey" kind="survey" context={{farm_id:farm._id}} value={controls.draft.survey_id?{_id:controls.draft.survey_id,name:controls.draft.survey_name}:null}
         onChange={row=>controls.setDraft({...controls.draft,survey_id:row?._id||'',survey_name:row?.name||''})}/>
       <FilterInput label="Analysis Type" name="kind" values={controls.draft} change={controls.setDraft} options={ [['tree','Tree counting'],['fruit','Fruit and harvest']] }/>
     </FilterBar>
     <Panel title={jobs?'Analysis Jobs':'Analysis Results'}>{view.error||!view.data?<Pending error={view.error} retry={view.reload}/>:<>
-      {jobs&&job.data?<Table items={job.data.items} columns={ [
-        {label:'Analysis ID',value:r=>r._id},{label:'Survey',value:r=><Link to={'/surveys/'+r.survey_id}>{r.survey_id}</Link>},
+      {jobs&&job.data?<Table items={job.data.items} onOpenRow={setSelectedJob} columns={ [
+        {label:'Analysis ID',value:r=><button type="button" className="text-button" onClick={()=>setSelectedJob(r)}>{r._id}</button>},{label:'Survey',value:r=><Link to={'/surveys/'+r.survey_id}>{r.survey_id}</Link>},
         {label:'Analysis Type',value:r=>t(r.kind==='tree'?'Tree counting':'Fruit and harvest')},{label:'Analysis Date',value:r=>prettyDate(r.created_at)},{label:'Status',value:r=><Badge value={r.status}/>},
-      ] }/>:result.data&&<Table items={result.data.items} sort={controls.sort} direction={controls.direction} onSort={controls.order} columns={ [
+      ] }/>:result.data&&<Table items={result.data.items} sort={controls.sort} direction={controls.direction} onSort={controls.order} rowTo={resultPath} columns={ [
         {label:'Analysis ID',key:'_id',value:r=>r._id},{label:'Survey',value:r=>r.survey_id},{label:'Image',value:r=>r.image_ids.join(', ')||'—'},
         {label:'Analysis Type',key:'kind',value:r=>t(r.kind==='tree'?'Tree counting':'Fruit and harvest')},
         {label:'Analysis Engine',value:r=>r.source==='mock'||r.record?.is_mock?<Badge value="mock"/>:r.source==='provider'||r.source==='gemini'?'Gemini':t('Unavailable')},
@@ -147,11 +166,17 @@ function Analysis({farm,user,onVerified}:{farm:Farm;user:User;onVerified:()=>voi
         {label:'Fruit Assessment',value:r=>r.record?.validated_maturity?t(r.record.validated_maturity):'—'},
         {label:'Verification Status',value:r=>r.verification?t('Verified'):t('Unverified')},
         {label:'Analysis Status',key:'analysis_status',value:r=><Badge value={r.analysis_status}/>},
-        {label:'Actions',value:r=><><Link to={'/surveys/'+r.survey_id+'/results?view='+r.kind+'&'+(r.kind==='tree'?'treeResult':'fruitResult')+'='+r._id}>{t('View Result')}</Link>
+        {label:'Actions',value:r=><><Link to={resultPath(r)}>{t('View Result')}</Link>
           {user.role==='supervisor'&&r.kind==='tree'&&r.source==='provider'&&r.analysis_status==='completed'&&<VerifyCount result={r} reload={()=>{result.reload();onVerified()}}/>}</>},
       ] }/>}
       <Pager total={view.data.total} offset={controls.offset} limit={controls.limit} change={controls.turn}/>
     </>}</Panel>
+    {selectedJob&&<RecordDialog title="Analysis Details" onClose={()=>setSelectedJob(undefined)}>
+      <Facts items={ [['Analysis ID',selectedJob._id],['Analysis Date',prettyDate(selectedJob.created_at)],
+        ['Status',<Badge value={selectedJob.status}/>],['Analysis Type',t(selectedJob.kind==='tree'?'Tree counting':'Fruit and harvest')],
+        ['Images',selectedJob.done+' / '+selectedJob.total],['Failed',selectedJob.failed],
+        ['Survey',<Link to={'/surveys/'+selectedJob.survey_id}>{selectedJob.survey_id}</Link>]] }/>
+    </RecordDialog>}
   </>
 }
 async function fetchPage<T>(path:string,signal:AbortSignal) {
@@ -173,7 +198,7 @@ export function FarmSurveyForm({user}:{user:User}) {
   async function save(fields:FormData) {
     if(!selectedFarm||!ownerId)throw new Error(t('Select a farmer and farm to continue.'))
     const {data}=await api.post<Survey>('/surveys',{farmer_id:ownerId,farm_id:selectedFarm._id,
-      section_id:section?._id,survey_date:fields.get('survey_date'),notes:fields.get('notes')})
+      section_id:section?._id,survey_date:fields.get('survey_date'),notes:fields.get('notes'),analysis_mode:fields.get('analysis_mode')})
     navigate('/surveys/'+data._id+'/upload')
   }
   if(farmId&&(!detail.data||detail.error))return <Pending error={detail.error} retry={detail.reload}/>
@@ -184,8 +209,11 @@ export function FarmSurveyForm({user}:{user:User}) {
       action={supervisor&&selectedFarm&&ownerId?<Link className="button secondary" to={'/uploads/drafts?'+new URLSearchParams({
         farmer_id:ownerId,farmer_name:farm?.farmer_name||owner?.name||ownerId,farm_id:selectedFarm._id,farm_name:selectedFarm.name||selectedFarm._id,
       })}>{t('Resume a survey')}</Link>:undefined}/>
-    <form className="form registry-form" onChange={e=>{if(['survey_date','notes'].includes(e.target.getAttribute('name')||''))form.changed()}} onSubmit={e=>void form.submit(e,save)}>
+    <form className="form registry-form" onChange={e=>{if(['survey_date','notes','analysis_mode'].includes(e.target.getAttribute('name')||''))form.changed()}} onSubmit={e=>void form.submit(e,save)}>
       <Panel title="Survey Details"><div className="filter-grid">
+        <Field label="Analysis module" name="analysis_mode" required options={[
+          ['', 'Choose an analysis module'],['tree','Tree counting'],['fruit','Fruit health'],['both','Tree counting and fruit health'],
+        ]}/>
         {!farm&&user.role==='supervisor'&&<ValueHelp label="Farmer" kind="farmer" value={owner} required
           onChange={row=>{setOwner(row);setFarm(null);setSection(null)}} context={{status:'active'}}/>}
         {!farm&&<ValueHelp label="Farm" kind="farm" value={choice} disabled={!owner} required context={{farmer_id:owner?._id||'',status:'active'}}
