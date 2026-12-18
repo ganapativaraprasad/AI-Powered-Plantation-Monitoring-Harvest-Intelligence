@@ -1,4 +1,5 @@
 import { t, isTelugu } from './language'
+import { useConfirm } from './popups'
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { isAxiosError } from 'axios'
 import { Link, Navigate, NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -214,8 +215,9 @@ function Findings({detail, canRun=false, reportControls}: {
   detail:SurveyDetail;canRun?:boolean;reportControls?:(view:'tree'|'fruit')=>React.ReactNode
 }) {
   const {survey,results,job}=detail
+  const treeEnabled=survey.analysis_mode!=='fruit', fruitEnabled=survey.analysis_mode!=='tree'
   const editable=canRun&&isEditable(survey.state)&&!job?.active
-  const {data:treeStatus}=useData<{provider:string; is_mock:boolean; error?:string}>(survey.analysis_mode!=='fruit'?'/tree-count/status':'')
+  const {data:treeStatus}=useData<{provider:string; is_mock:boolean; error?:string}>(treeEnabled?'/tree-count/status':'')
   const [params,setParams]=useSearchParams()
   const nav=useNavigate()
   const [busy,setBusy]=useState(false)
@@ -241,8 +243,8 @@ function Findings({detail, canRun=false, reportControls}: {
   const linkedFruitArchive=fruitArchive.find(result=>result._id===fruitSelection)?._id
   const completeFruit=fruitResults.filter(result=>result.analysis_status==='completed')
   const bunches=completeFruit.flatMap(({record})=>record?.individual_bunches?.length?record.individual_bunches:record?[record]:[])
-  const showTree=topImages.length>0||trees.length>0
-  const showFruit=survey.images.some(image=>image.view==='close')||fruit.length>0
+  const showTree=treeEnabled&&(topImages.length>0||trees.length>0)
+  const showFruit=fruitEnabled&&(survey.images.some(image=>image.view==='close')||fruit.length>0)
   function select(kind: 'treeResult'|'fruitResult', id: string) {
     const updated=new URLSearchParams(params)
     updated.set(kind,id)
@@ -269,13 +271,13 @@ function Findings({detail, canRun=false, reportControls}: {
     finally { setBusy(false) }
   }
   if(!showTree&&!showFruit)return <Panel title={t("Analysis Results")}>
-    <Empty>{t("Upload a close-view fruit image or a top-view survey image to start analysis.")}</Empty>
+    <Empty>{t(!treeEnabled?'Upload a close-view fruit image to start analysis.':!fruitEnabled?'Overhead images for tree counting.':'Upload a close-view fruit image or a top-view survey image to start analysis.')}</Empty>
     {editable&&<Link className="button secondary" to={'/surveys/'+survey._id+'/upload'}>{t("Open image uploads")}</Link>}
   </Panel>
 
   const liveTreeScans=treeResults.filter(result=>result.analysis_status==='completed').length
   return <div className="result-workspace">
-    {(!survey.analysis_mode||survey.analysis_mode==='both')&&<div className="result-switch" role="group" aria-label={t("Analysis type")}>
+    {treeEnabled&&fruitEnabled&&<div className="result-switch" role="group" aria-label={t("Analysis type")}>
       <button type="button" className="button secondary" aria-pressed={treeView} onClick={()=>changeView('tree')}><Sprout size={17}/>{t("Tree count")}</button>
       <button type="button" className="button secondary" aria-pressed={!treeView} onClick={()=>changeView('fruit')}><ShoppingBasket size={17}/>{t("Fruit health")}</button>
     </div>}
@@ -304,6 +306,7 @@ function Findings({detail, canRun=false, reportControls}: {
 }
 function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:()=>void;farmer?:boolean}) {
   const s=detail.survey
+  const confirm=useConfirm()
   const treeEnabled=s.analysis_mode!=='fruit', fruitEnabled=s.analysis_mode!=='tree'
   const {data: models,error:modelError}=useData<ModelCatalog>(fruitEnabled?'/fruit/models':'')
   const {data: treeStatus}=useData<{provider: string; is_mock: boolean; error?: string}>(treeEnabled?'/tree-count/status':'')
@@ -346,7 +349,7 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
     reload()
   }
   async function remove(item: ImageRecord) {
-    if(!window.confirm(t('Remove ')+item.name+t(' from this survey?')))return
+    if(!await confirm(t('Remove ')+item.name+t(' from this survey?')))return
     try{await api.delete('/surveys/'+s._id+'/images/'+item._id);setSelected(v=>v.filter(x=>x!==item._id));reload()}
     catch(err){setNotice(errorMessage(err))}
   }
@@ -413,7 +416,7 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
         onClick={()=>void start('both')}>{t('Analyze both modules')}</button>}
       {!farmer&&fruitEnabled&&<button className="button secondary" aria-expanded={showConfig} onClick={()=>setShowConfig(v=>!v)}>{showConfig?t('Hide'):t('Show')} {t("Gemini settings")}</button>}
       {detail.results.length>0&&<Link className="button" to={'/surveys/'+s._id+'/results'}>{t("Continue to results")}</Link>}</div>
-    {showConfig&&<Panel title={t("Gemini settings")}><div className="form two">
+    {fruitEnabled&&showConfig&&<Panel title={t("Gemini settings")}><div className="form two">
       {modelError&&<p className="alert">{modelError}</p>}
       <label>{t("Model")}<select value={selectedModel} onChange={e=>setConfig(c=>({...c,model:e.target.value}))}>
         {!selectedModel&&<option value="" disabled>{catalog?t('Choose an available model'):t('Loading models…')}</option>}
@@ -472,6 +475,7 @@ function ReviewStage({detail,user,decision,reload}: {detail:SurveyDetail;user:Us
   const savedHarvest=s.reports?.harvest
   const harvestSaved=savedHarvest?.status==='saved'&&savedHarvest.proposed_date===date&&savedHarvest.notes===notes.trim()&&
     savedHarvest.candidate_ids?.length===ids.length&&savedHarvest.candidate_ids.every((id,i)=>id===ids[i])
+  const confirm=useConfirm()
   async function send(action:string) {
     setFormError('');setMsg('')
     if(action==='submit'&&(!ids.length||!notes.trim()||!date)){
@@ -481,7 +485,7 @@ function ReviewStage({detail,user,decision,reload}: {detail:SurveyDetail;user:Us
       setFormError(t('Add manager comments before continuing.'));return
     }
     if(action==='approve'&&!date){setFormError(t('Choose an approved harvest date.'));return}
-    if(['approve','reject','recheck','submit'].includes(action)&&!window.confirm(t('Confirm ')+label(action).toLowerCase()+t(' for this survey?')))return
+    if(['approve','reject','recheck','submit'].includes(action)&&!await confirm(t('Confirm ')+label(action).toLowerCase()+t(' for this survey?')))return
     if(action==='progress'&&s.farm_id&&progress==='completed'&&(!actual||!Number.isFinite(+quantity)||+quantity<=0)){
       setFormError(t('Enter the actual harvest date, quantity and unit.'));return
     }
@@ -633,11 +637,12 @@ export function SurveyPage({user}: {user:User}) {
   const assignedAuthor=farmer?s.created_by===user._id:supervisor&&s.supervisor_id===user._id&&s.author_role!=='farmer'
   const capture=assignedAuthor&&Boolean(s.farmer_id&&s.farm_id)
   if(!(capture?['upload','progress','results','review','report']:farmer?['results','report']:supervisor?['results','review','report']:['results','review','decision','report']).includes(current))return <Navigate to={path+'/results'} replace/>
-  if(s.analysis_mode==='tree'&&current==='review'&&!farmer)return <Navigate to={reportPath(s._id,'tree')} replace/>
+  const treeEnabled=s.analysis_mode!=='fruit', fruitEnabled=s.analysis_mode!=='tree'
+  if(!fruitEnabled&&(current==='decision'||current==='review'&&!farmer))return <Navigate to={reportPath(s._id,'tree')} replace/>
   const requestedKind=params.get('kind')
-  const reportKind=requestedKind==='harvest'?'harvest':s.analysis_mode==='tree'?'tree':s.analysis_mode==='fruit'?'health':requestedKind==='health'?'health':'tree'
+  const reportKind=!fruitEnabled?'tree':requestedKind==='harvest'?'harvest':!treeEnabled||requestedKind==='health'?'health':'tree'
   const tabs=capture?[['upload','Upload images'],['progress','Analysis progress'],['results','AI results'],['review',farmer?'Submit for Supervisor Verification':'Review & send']]:
-    farmer?[['results','AI results']]:supervisor?[['results','AI results'],['review','Survey review']]:[['results','Survey evidence'],['review','Survey review'],['decision','Harvest decision']]
+    farmer?[['results','AI results']]:supervisor?[['results','AI results'],['review','Survey review']]:[['results','Survey evidence'],['review','Survey review'],...(fruitEnabled?[['decision','Harvest decision']]:[])]
   const titles: Record<string,string>={upload:'Upload Survey Images',progress:'AI Analysis in Progress',results:'AI Analysis Results',report:'Analysis Reports',
     review:farmer?t('Submit for Supervisor Verification'):supervisor?t('Review & Send to Manager'):t('Survey Review'),decision:s.state==='approved'?t('Approved Harvest Plan'):t('Harvest Decision')}
   const descriptions: Record<string,string>={upload:s.analysis_mode==='tree'?'Overhead images for tree counting.':
@@ -660,8 +665,8 @@ export function SurveyPage({user}: {user:User}) {
     {review&&<MetricCards items={[
       {icon:MapPin,name:'Area',value:s.area_name},
       {icon:CalendarDays,name:s.plan&&current==='decision'?t('Harvest Date'):current==='decision'?t('Proposed Date'):t('Survey Date'),value:prettyDate(current==='decision'?(s.plan?.approved_date||s.review.proposed_date):s.survey_date)},
-      {icon:Sprout,name:'Trees Counted in Latest Live Scan',value:tree?.record?.total_tree_count??'—',tone:'green'},
-      {icon:ShoppingBasket,name:'Selected Bunches',value:s.review.candidate_ids?.length??0,tone:'green'},
+      ...(treeEnabled?[{icon:Sprout,name:'Trees Counted in Latest Live Scan',value:tree?.record?.total_tree_count??'—',tone:'green' as const}]:[]),
+      ...(fruitEnabled?[{icon:ShoppingBasket,name:'Selected Bunches',value:s.review.candidate_ids?.length??0,tone:'green' as const}]:[]),
     ]}/>}
     {current==='report'?<>
       <div className="actions">{(['tree','health','harvest'] as const).filter(kind=>
