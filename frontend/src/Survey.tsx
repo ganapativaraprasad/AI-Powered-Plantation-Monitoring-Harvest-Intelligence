@@ -17,6 +17,54 @@ const fileExports = (record: unknown, name: string) => {
   const href=URL.createObjectURL(new Blob([JSON.stringify(record,null,2)],{type:'application/json'}))
   const link=document.createElement('a');link.href=href;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(href),1000)
 }
+
+function fruitHealth(record:FruitRecord) {
+  if(record.error)return 'Unknown'
+  const condition=record.fruit_intelligence?.fruit_condition
+  if(condition)return condition
+  const visible=record.assessment?.visible_fruit_health
+  if(visible==='apparently healthy')return 'Apparently healthy'
+  if(visible==='abnormal'||visible==='unhealthy')return 'Needs Attention'
+  return 'Unknown'
+}
+
+function FruitHealthOverview({record}:{record:FruitRecord}) {
+  const bunches=record.individual_bunches?.length?record.individual_bunches:[record]
+  const counts=new Map<string,number>()
+  for(const bunch of bunches){
+    const condition=fruitHealth(bunch)
+    counts.set(condition,(counts.get(condition)||0)+1)
+  }
+  const flags=new Set(bunches.flatMap(bunch=>bunch.fruit_intelligence?.attention_category||[]))
+  const signs=[
+    ...(flags.has('Disease symptoms')?['Disease symptoms']:[]),
+    ...(flags.has('Pest signs')?['Pest signs']:[]),
+    ...(flags.has('Physical or visible abnormalities')?['Physical damage']:[]),
+  ]
+  const severity=bunches.length===1?record.assessment?.severity:undefined
+  const highlights=[
+    ...(severity&&['mild','moderate','severe'].includes(severity)?[t('Severity')+' · '+label(severity)]:[]),
+    ...signs.slice(0,2).map(t),
+  ]
+  return <>
+    <div className="actions fruit-health-summary">
+      {Array.from(counts,([condition,count])=><span key={condition}>
+        <Badge value={condition}/>{bunches.length>1&&<> {count} {t(count===1?'Bunch':'Bunches')}</>}
+      </span>)}
+      {highlights.length>0&&<span>{highlights.join(' · ')}</span>}
+    </div>
+    <details>
+      <summary>{t('Full assessment')}</summary>
+      {bunches.length===1?<FruitCards record={bunches[0]}/>:bunches.map((bunch,index)=>
+        <details key={index} className="bunch-details">
+          <summary>{t('Bunch')} {index+1} · {label(fruitHealth(bunch))}</summary>
+          <FruitCards record={bunch}/>
+        </details>
+      )}
+    </details>
+  </>
+}
+
 export function FruitCards({record}: {record: FruitRecord}) {
   const a=record.assessment||{}, intel=record.fruit_intelligence||{}, h=intel.harvest_time||{}
   if(record.error)return <p className="alert">{record.error}</p>
@@ -150,11 +198,11 @@ function currentResults(results:Result[]) {
 function ResultCard({r,images,id}: {r:Result; images:ImageRecord[]; id:string}) {
   const [requestDetail,setRequestDetail]=useState<{name:string;request:NonNullable<FruitRecord['requests']>[number]}>()
   return <section className="finding">
-    <div className="row-between"><h2>{r.kind==='tree'?t('Top View Result'):t('Close View Result')}</h2><Badge value={demoResult(r)?t('Demo result'):r.source==='seeded'?t('Demo record'):r.analysis_status}/></div>
+    <div className="row-between"><h2>{r.kind==='tree'?t('Top View Result'):t('Fruit health summary')}</h2><Badge value={demoResult(r)?t('Demo result'):r.source==='seeded'?t('Demo record'):r.analysis_status}/></div>
     {r.kind==='tree'&&r.record?.model_version&&<p className="result-filename">{t("Model ·")} {r.record.model_version}</p>}
     {r.kind==='fruit'&&r.record?.filename&&<p className="result-filename">{r.record.filename}</p>}
     {r.error?<p className="alert">{r.error}</p>:r.kind==='tree'?<TreeFinding record={r.record}/>
-    :r.record?.individual_bunches?.length?r.record.individual_bunches.map((child,index)=><details key={index} className="bunch-details" open={index===0}><summary>{t("Bunch")} {index+1} · {label(child.validated_maturity)}</summary><FruitCards record={child}/></details>):r.record?<FruitCards record={r.record}/>:null}
+    :r.record?<FruitHealthOverview record={r.record}/>:null}
     <div className="image-rail">{images.filter(i=>r.image_ids.includes(i._id)).map(i=><Thumb key={i._id} image={i} survey={id}/>)}</div>
     <details><summary>{r.kind==='fruit'?t('Gemini diagnostics and raw JSON'):t('Provider response')}</summary>
       {r.kind==='fruit'&&r.record&&<p>{r.record.seconds!=null&&<strong>{t("Analysis time including bunches")} {r.record.seconds.toFixed(1)} s. </strong>}{t("Requested")} {r.record.options?.model||'—'} · Serving {r.record.serving_model||'Unavailable'} · Prompt {r.record.prompt_version||'—'} · {r.record.customization_method||r.source} · {r.record.analysis_mode||'—'}</p>}
@@ -247,8 +295,6 @@ function Findings({detail, canRun=false, reportControls}: {
   const selectedFruit=fruitResults.find(result=>result._id===fruitSelection)||fruitResults[0]
   const linkedTreeArchive=treeArchive.find(result=>result._id===treeSelection)?._id
   const linkedFruitArchive=fruitArchive.find(result=>result._id===fruitSelection)?._id
-  const completeFruit=fruitResults.filter(result=>result.analysis_status==='completed')
-  const bunches=completeFruit.flatMap(({record})=>record?.individual_bunches?.length?record.individual_bunches:record?[record]:[])
   const showTree=treeEnabled&&(topImages.length>0||trees.length>0)
   const showFruit=fruitEnabled&&(survey.images.some(image=>image.view==='close')||fruit.length>0)
   function select(kind: 'treeResult'|'fruitResult', id: string) {
@@ -288,15 +334,11 @@ function Findings({detail, canRun=false, reportControls}: {
       <button type="button" className="button secondary" aria-pressed={!treeView} onClick={()=>changeView('fruit')}><ShoppingBasket size={17}/>{t("Fruit health")}</button>
     </div>}
     {reportControls?.(view)}
-    <MetricCards items={treeView?[
+    {treeView&&<MetricCards items={[
       {icon:Camera,name:'Top-view images',value:topImages.length},
       {icon:ClipboardCheck,name:'Completed live scans',value:liveTreeScans,tone:'green'},
       {icon:TriangleAlert,name:'Failed scans',value:treeResults.filter(result=>result.analysis_status==='failed').length,tone:'amber'},
-    ]:[
-      {icon:ClipboardCheck,name:'Close-view Results',value:completeFruit.length,tone:'green'},
-      {icon:TriangleAlert,name:'Need Attention',value:bunches.length?bunches.filter(bunch=>bunch.requires_review||bunch.fruit_intelligence?.attention_required).length:'—',tone:'amber'},
-      {icon:ShoppingBasket,name:'Ready for Harvest',value:bunches.length?bunches.filter(bunch=>bunch.harvest_disposition==='ready').length:'—',tone:'green'},
-    ]}/>
+    ]}/>}
     {treeView&&demoImages.length>0&&<div className="result-notice">
       <p>{demoImages.length===1?t('This image has a saved demo count.'):t('These images have saved demo counts.')} {t("Run Gemini on the original")} {demoImages.length===1?'image':'images'} {t("for a live count.")}</p>
       {editable&&treeStatus?.provider==='gemini'&&!treeStatus.error&&<button className="button" disabled={busy} onClick={()=>void runLive()}>{busy?t('Starting…'):demoImages.length>20?t('Run Gemini on first 20 demo images'):t('Run Gemini on demo images')}</button>}
