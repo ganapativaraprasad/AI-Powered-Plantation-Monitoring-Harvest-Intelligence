@@ -20,6 +20,12 @@ const fileExports = (record: unknown, name: string) => {
 export function FruitCards({record}: {record: FruitRecord}) {
   const a=record.assessment||{}, intel=record.fruit_intelligence||{}, h=intel.harvest_time||{}
   if(record.error)return <p className="alert">{record.error}</p>
+  if (record.subject_status && ['no_identifiable_oil_palm_fruit', 'insufficient_evidence', 'insufficient_image_quality'].includes(record.subject_status)) {
+    const unrelated = record.subject_status === 'no_identifiable_oil_palm_fruit'
+    return <p className="notice">{isTelugu()
+      ? (unrelated ? 'చిత్రంలో ఆయిల్ పామ్ పండ్లు గుర్తించలేకపోయాం.' : 'పండ్ల గెల స్పష్టంగా కనిపించే ఫోటో తీసి మళ్లీ ప్రయత్నించండి.')
+      : (unrelated ? 'No identifiable oil palm fruit in this image.' : 'A clearer view of the fruit bunch is needed. Take another photo in even light.')}</p>
+  }
   const detached=record.validated_harvest_status==='already_harvested'
   const uncertain=!detached&&record.validated_harvest_status!=='attached_to_tree'
   const noTiming=detached||h.status==='not_applicable'

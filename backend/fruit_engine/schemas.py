@@ -115,6 +115,45 @@ class FruitAnalysis(ResponseModel):
     recommendations: list[str]
 
 
+def subject_status(report: FruitAnalysis) -> str:
+    if report.image_quality == "unusable":
+        return "insufficient_image_quality"
+    if report.subject_type == "unrelated" or report.fruit_identification == "other fruit":
+        return "no_identifiable_oil_palm_fruit"
+    if report.subject_type == "flower" and report.fruit_identification == "oil palm":
+        return "flower"
+    if report.fruit_visibility == "insufficient" or report.subject_type == "unknown" or report.fruit_identification == "unknown":
+        return "insufficient_evidence"
+    return "assessed"
+
+
+def withhold_unsupported_findings(report: FruitAnalysis) -> FruitAnalysis:
+    status = subject_status(report)
+    if status in {"assessed", "flower"}:
+        return report
+    # Rebuild the schema without retaining positive grades or free-text clinical claims.
+    retained = {"image_id", "filename", "fruit_identification", "subject_type", "image_quality",
+                "image_quality_issues", "fruit_visibility", "same_subject"}
+    values = {name: getattr(report, name) for name in retained}
+    for name, field in FruitAnalysis.model_fields.items():
+        if name in retained:
+            continue
+        if not field.is_required():
+            values[name] = field.get_default(call_default_factory=True)
+        elif isinstance(getattr(report, name), list):
+            values[name] = []
+        else:
+            values[name] = "unknown"
+    views = [view.model_copy(update={"observations": [], "cavity_status": "uncertain", "cavity_evidence": []})
+             for view in report.evidence_by_image]
+    values.update(evidence_by_image=views, recommended_image_views=["A focused whole-bunch view in even light."],
+                  suspected_disease=None, suspected_pest_type=None,
+                  assessment_uncertainty="insufficient_evidence", requires_expert_review=True,
+                  additional_images_required=True, recommendations=["Provide a clear view of an oil palm fruit bunch."],
+                  classification_limitations=[status.replace("_", " ")])
+    return FruitAnalysis.model_validate(values)
+
+
 EVIDENCE_FIELDS = (
     "disease_evidence", "pest_damage_evidence", "physical_damage_evidence",
     "severity_evidence", "maturity_evidence", "natural_detachment_evidence",

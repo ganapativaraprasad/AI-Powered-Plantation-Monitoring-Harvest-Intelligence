@@ -26,7 +26,7 @@ from region_service import distinct_bunch_boxes, focused_media, isolate_bunch
 from reference_service import load_examples
 from rate_limiter import Cancelled
 from research_service import FEW_SHOT, STANDARD, TUNED, RESEARCH_OUTPUT, read_knowledge, research_context, tuned_receipt
-from schemas import ASSESSMENT_FIELDS, FruitAnalysis
+from schemas import ASSESSMENT_FIELDS, FruitAnalysis, subject_status, withhold_unsupported_findings
 from validation_service import validate_analysis
 
 MODES = ("Single image", "Views of the same bunch", "Independent batch")
@@ -220,6 +220,7 @@ class Result:
     def as_record(self) -> dict:
         record = asdict(self)
         record['individual_bunches'] = [child.as_record() for child in self.individual_bunches]
+        record["subject_status"] = subject_status(self.assessment) if self.assessment else None
         record["assessment"] = self.assessment.model_dump() if self.assessment else None
         record["verification"] = self.verification.model_dump() if self.verification else None
         record["serving_model"] = self.serving_model
@@ -338,7 +339,7 @@ def request_prompt(
 
 def parse(log: RequestLog) -> FruitAnalysis:
     try:
-        return FruitAnalysis.model_validate_json(log.raw_json or "")
+        return withhold_unsupported_findings(FruitAnalysis.model_validate_json(log.raw_json or ""))
     except ValidationError as exc:
         errors = exc.errors(include_input=False, include_url=False)
         fields = ", ".join(".".join(map(str, item["loc"])) or "JSON" for item in errors[:5])
@@ -564,7 +565,7 @@ def analyze(task: Task, settings: Settings, stop: Event) -> Result:
             localized = (options.split_bunches and not task.evaluation_task and not task.source_region
                          and len(target.images) == 1 and report.subject_type == 'multiple_bunches'
                          and bool(distinct_bunch_boxes(report.bunch_regions, target.images[0])))
-            if options.verify and needs_verification(report, result.flags, options, localized):
+            if options.verify and subject_status(report) in {"assessed", "flower"} and needs_verification(report, result.flags, options, localized):
                 try:
                     chosen = options.verification_model if not options.tuned_endpoint else None
                     verify_options = replace(options, model=chosen) if chosen else options
