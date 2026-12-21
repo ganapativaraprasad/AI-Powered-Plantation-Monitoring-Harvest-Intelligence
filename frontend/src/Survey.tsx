@@ -7,7 +7,7 @@ import { Link, Navigate, NavLink, useNavigate, useParams, useSearchParams } from
 import { ArrowLeft, CalendarDays, Camera, Check, CircleAlert, ClipboardCheck, CloudUpload, MapPin, ShoppingBasket, Sprout, TriangleAlert, X } from 'lucide-react'
 import { api, errorMessage, readTimeout, type User } from './api'
 import { Badge, Empty, Header, MetricCards, Panel, Pending, RecordDialog, RecordTableRow, Thumb, isEditable, label, prettyDate, useData } from './shared'
-import type { Area, Candidate, FruitRecord, ImageRecord, Job, Result, SurveyDetail } from './types'
+import { treeProviderNames, type Area, type Candidate, type FruitRecord, type ImageRecord, type Job, type Result, type SurveyDetail, type TreeProvider } from './types'
 import { SectionMap } from './Dashboard'
 import { AnalysisReportPanel, ReportSubmissionPanel, reportPath, reportTitles, SavedHarvestReport } from './AnalysisReports'
 
@@ -146,6 +146,35 @@ const treeSpecies: Record<string, string> = {
   mango:'Mango', other:'Other tree', uncertain:'Uncertain species',
 }
 
+type TreeProviderOption = {name:TreeProvider; error:string|null}
+
+function useTreeProvider(enabled:boolean) {
+  const {data,error}=useData<{default:TreeProvider|null; providers:TreeProviderOption[]}>(enabled?'/tree-count/providers':'')
+  const [choice,setChoice]=useState<TreeProvider>()
+  const options=data?.providers??[]
+  const selected=options.find(option=>option.name===choice)||
+    options.find(option=>option.name===data?.default&&!option.error)||
+    options.find(option=>!option.error)||options[0]
+  return {options,selected,setChoice,error,loading:!data&&!error}
+}
+
+function TreeProviderSelect({selection,disabled}: {selection:ReturnType<typeof useTreeProvider>;disabled:boolean}) {
+  const {options,selected,setChoice,error,loading}=selection
+  if (loading) return <p className="muted" role="status">{t('Loading tree counting options…')}</p>
+  if (error||!selected) return <p className="alert" role="status">{error||t('Tree counting is disabled on this server.')}</p>
+  return <>
+    <label className="tree-provider-select">{t('Tree counting provider')}
+      <select disabled={disabled||options.length===1} value={selected.name} onChange={e=>setChoice(e.target.value as TreeProvider)}>
+        {options.map(option=><option key={option.name} value={option.name}>
+          {t(treeProviderNames[option.name])}{option.error?' · '+t('Unavailable'):''}
+        </option>)}
+      </select>
+    </label>
+    {selected.error?<p className="alert" role="status">{t(selected.error)}</p>:
+      selected.name==='local'&&<p className="muted tree-provider-help">{t('Counts palm crowns and identifies oil palm and coconut where possible.')}</p>}
+  </>
+}
+
 function AnnotatedPreview({path}: {path: string}) {
   const [url,setUrl]=useState('')
   const [failed,setFailed]=useState(false)
@@ -159,17 +188,19 @@ function AnnotatedPreview({path}: {path: string}) {
   },[path])
   if(!url)return <p role="status">{failed?t('Annotated image could not be loaded. Close and reopen to retry.'):t('Loading annotation…')}</p>
   return <a href={url} target="_blank" rel="noreferrer">
-    <img className="thumb" src={url} alt={t("Annotated tree count with numbered boxes")}/>{t("Open full-size annotation")}
+    <img className="thumb" src={url} alt={t("Annotated tree count")}/>{t("Open full-size annotation")}
   </a>
 }
 
-function TreeFinding({record}: {record: Result['record']}) {
+function TreeFinding({record,provider}: {record: Result['record'];provider?:TreeProvider}) {
   const [showAnnotation,setShowAnnotation]=useState(false)
   const annotation=record?.annotated_image_url
   const counts=Object.entries(record?.tree_counts_by_type||{}).sort((a,b)=>b[1]-a[1])
+  const proposals=record?.review_proposals||[]
+  const disagreements=provider==='local'?record?.trees?.filter(tree=>tree.review_reason==='species_disagreement')||[]:[]
   return <div className="tree-result species-summary">
     <strong>{record?.total_tree_count??'—'}</strong>
-    <span>{record?.is_mock?t('Palm trees · simulated result'):t('Total trees and banana plants')}</span>
+    <span>{t(record?.is_mock?'Palm trees · simulated result':provider==='local'?'Total palm crowns':'Total trees and banana plants')}</span>
     {counts.length>0&&<dl className="facts">{counts.map(([species,count])=>
       <div key={species}><dt>{t(treeSpecies[species]||label(species))}</dt><dd><meter min={0} max={Math.max(1,record?.total_tree_count||0,count)} value={count}/> {count}</dd></div>)}</dl>}
     {record?.partial_tree_count!=null&&<span>{t("Partially visible in total ·")} {record.partial_tree_count}</span>}
@@ -177,6 +208,16 @@ function TreeFinding({record}: {record: Result['record']}) {
     {annotation?.startsWith('/api/v1/')?
       <details onToggle={event=>setShowAnnotation(event.currentTarget.open)}>
         <summary>{t("Annotated view")}</summary>
+        {provider==='local'&&showAnnotation&&<>
+          <ul className="palm-annotation-legend" aria-label={t('Annotation colors')}>
+            <li><span style={{background:'#f8523e'}}/>{t('Oil palm')}</li>
+            <li><span style={{background:'#ffd731'}}/>{t('Coconut')}</li>
+            <li><span style={{background:'#ded8de'}}/>{t('Uncertain species')}</li>
+            {proposals.length>0&&<li><span style={{background:'#da9fec'}}/>{t('Needs review · excluded from count')}</li>}
+          </ul>
+          {proposals.length>0&&<p className="muted">{t('Check these possible crowns before counting them:')} {proposals.map(p=>p.marker_id).sort((a,b)=>a-b).join(', ')}.</p>}
+          {disagreements.length>0&&<p className="muted">{t('Species checks disagreed at markers:')} {disagreements.map(p=>p.marker_id).sort((a,b)=>a-b).join(', ')}.</p>}
+        </>}
         {showAnnotation&&<AnnotatedPreview path={annotation.slice('/api/v1'.length)}/>}
       </details>:annotation&&<p><a href={annotation}>{t("Open annotated view")}</a></p>}
   </div>
@@ -200,9 +241,11 @@ function ResultCard({r,images,id}: {r:Result; images:ImageRecord[]; id:string}) 
   const [requestDetail,setRequestDetail]=useState<{name:string;request:NonNullable<FruitRecord['requests']>[number]}>()
   return <section className="finding">
     <div className="row-between"><h2>{r.kind==='tree'?t('Top View Result'):t('Fruit health summary')}</h2><Badge value={demoResult(r)?t('Demo result'):r.source==='seeded'?t('Demo record'):r.analysis_status}/></div>
-    {r.kind==='tree'&&r.record?.model_version&&<p className="result-filename">{t("Model ·")} {r.record.model_version}</p>}
+    {r.kind==='tree'&&(r.tree_provider||r.record?.model_version)&&<p className="result-filename">
+      {r.tree_provider&&t(treeProviderNames[r.tree_provider])}{r.tree_provider&&r.record?.model_version&&' · '}{r.record?.model_version}
+    </p>}
     {r.kind==='fruit'&&r.record?.filename&&<p className="result-filename">{r.record.filename}{r.record.serving_model&&<> · {r.record.serving_model}</>}</p>}
-    {r.error?<p className="alert">{r.error}</p>:r.kind==='tree'?<TreeFinding record={r.record}/>
+    {r.error?<p className="alert">{r.error}</p>:r.kind==='tree'?<TreeFinding record={r.record} provider={r.tree_provider}/>
     :r.record?<FruitHealthOverview record={r.record}/>:null}
     <div className="image-rail">{images.filter(i=>r.image_ids.includes(i._id)).map(i=><Thumb key={i._id} image={i} survey={id}/>)}</div>
     <details><summary>{r.kind==='fruit'?t('Gemini diagnostics and raw JSON'):t('Provider response')}</summary>
@@ -240,7 +283,8 @@ function AnalysisSection({kind, results, selected, archived, initialArchiveId, i
   const uploadPath='/surveys/'+surveyId+'/upload'
   function displayName(result: Result) {
     const names=result.image_ids.map(id=>images.find(image=>image._id===id)?.name).filter(Boolean)
-    return names.join(' + ')||result.record?.filename||'Saved result'
+    const name=names.join(' + ')||result.record?.filename||t('Saved result')
+    return result.tree_provider&&result.tree_provider!=='mock'?name+' · '+t(treeProviderNames[result.tree_provider]):name
   }
   return <section aria-label={tree?t('Tree count results'):t('Fruit and harvest results')} className="result-selection">
     {results.length>1&&<label>{tree?t('Choose a top-view image'):t('Choose a fruit result')}
@@ -272,7 +316,7 @@ function Findings({detail, canRun=false, reportControls}: {
   const {survey,results,job}=detail
   const treeEnabled=survey.analysis_mode!=='fruit', fruitEnabled=survey.analysis_mode!=='tree'
   const editable=canRun&&isEditable(survey.state)&&!job?.active
-  const {data:treeStatus}=useData<{provider:string; is_mock:boolean; error?:string}>(treeEnabled?'/tree-count/status':'')
+  const treeProvider=useTreeProvider(treeEnabled)
   const [params,setParams]=useSearchParams()
   const nav=useNavigate()
   const [busy,setBusy]=useState(false)
@@ -318,7 +362,8 @@ function Findings({detail, canRun=false, reportControls}: {
   async function runLive() {
     setBusy(true);setError('')
     try {
-      await api.post('/tree-count/analyze',{survey_id:survey._id,image_ids:demoImages.slice(0,20).map(image=>image._id)})
+      await api.post('/tree-count/analyze',{survey_id:survey._id,image_ids:demoImages.slice(0,20).map(image=>image._id),
+        provider:treeProvider.selected?.name})
       nav('/surveys/'+survey._id+'/progress')
     } catch(err) { setError(errorMessage(err)) }
     finally { setBusy(false) }
@@ -340,10 +385,13 @@ function Findings({detail, canRun=false, reportControls}: {
       {icon:TriangleAlert,name:'Failed scans',value:treeResults.filter(result=>result.analysis_status==='failed').length,tone:'amber'},
     ]}/>}
     {treeView&&demoImages.length>0&&<div className="result-notice">
-      <p>{demoImages.length===1?t('This image has a saved demo count.'):t('These images have saved demo counts.')} {t("Run Gemini on the original")} {demoImages.length===1?'image':'images'} {t("for a live count.")}</p>
-      {editable&&treeStatus?.provider==='gemini'&&!treeStatus.error&&<button className="button" disabled={busy} onClick={()=>void runLive()}>{busy?t('Starting…'):demoImages.length>20?t('Run Gemini on first 20 demo images'):t('Run Gemini on demo images')}</button>}
-      {treeStatus?.is_mock&&<small>{t("This backend is in demo mode. Set TREE_COUNT_PROVIDER=gemini and restart it.")}</small>}
-      {treeStatus?.error&&<small>{treeStatus.error}</small>}
+      <p>{demoImages.length===1?t('This image has a saved demo count.'):t('These images have saved demo counts.')}</p>
+      {editable&&treeProvider.selected?.name!=='mock'&&<>
+        <TreeProviderSelect selection={treeProvider} disabled={busy}/>
+        <button className="button" disabled={busy||!treeProvider.selected||!!treeProvider.selected.error}
+          onClick={()=>void runLive()}>{busy?t('Starting…'):demoImages.length>20?t('Count first 20 demo images'):t('Run live count')}</button>
+      </>}
+      {treeProvider.selected?.name==='mock'&&<small>{t("This backend is in demo mode. Set TREE_COUNT_PROVIDER=gemini and restart it.")}</small>}
     </div>}
     {error&&<p className="alert" role="alert">{error}</p>}
     {treeView?<AnalysisSection key={'tree-analysis-'+(linkedTreeArchive||'')} kind="tree" results={treeResults} selected={selectedTree} archived={treeArchive} initialArchiveId={linkedTreeArchive}
@@ -358,8 +406,8 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
   const confirm=useConfirm()
   const treeEnabled=s.analysis_mode!=='fruit', fruitEnabled=s.analysis_mode!=='tree'
   const {data: models,error:modelError}=useData<ModelCatalog>(fruitEnabled?'/fruit/models':'')
-  const {data: treeStatus}=useData<{provider: string; is_mock: boolean; error?: string}>(treeEnabled?'/tree-count/status':'')
-  const treeUnavailable=treeStatus?.provider==='disabled'||Boolean(treeStatus?.error)
+  const treeProvider=useTreeProvider(treeEnabled)
+  const treeUnavailable=!treeProvider.selected||Boolean(treeProvider.selected.error)
   const [date,setDate]=useState(s.survey_date)
   const [config,setConfig]=useState<Config>(initialConfig)
   const topPage=useLocalPage(s.images.filter(i=>i.view==='top'),s._id)
@@ -415,7 +463,9 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
     const mode=retry?'single':config.mode
     const path=view==='top'?'/tree-count/analyze':mode==='single'?'/fruit/analyze':mode==='multiview'?'/fruit/analyze-multiview':'/fruit/analyze-batch'
     const selection={survey_id:s._id,image_ids:ids}
-    return {path,payload:view==='top'?{...selection,retry_result_id:retry?attempted.get(retry)?._id:undefined}:{...config,model:config.model||undefined,...selection,mode}}
+    const provider=treeProvider.selected?.name
+    return {path,payload:view==='top'?{...selection,provider:provider==='mock'?undefined:provider,
+      retry_result_id:retry?attempted.get(retry)?._id:undefined}:{...config,model:config.model||undefined,...selection,mode}}
   }
   async function start(view:'top'|'close'|'both', retry?:string) {
     setBusy(true);setNotice('');setProblem('')
@@ -442,10 +492,9 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
     <div className={treeEnabled&&fruitEnabled?'dashboard-grid':undefined}>{(['top','close'] as const).filter(view=>view==='top'?treeEnabled:fruitEnabled).map(view=>{
       const photos=s.images.filter(i=>i.view===view)
       const photoPage=view==='top'?topPage:closePage
-      const treeMessage=treeStatus?.error||(treeStatus?.provider==='disabled'?t('Tree counting is disabled on this server.'):undefined)
       return <Panel key={view} title={view==='top'?t('Top View Images'):t('Close View Images')} sub={view==='top'?t('Overhead images for tree counting.'):t('Oil palm fruit photos for Gemini assessment.')}>
         <p className="photo-tip"><Camera size={18}/>{t(view==="top"?"Take a clear photo from above. Avoid overlapping areas.":"Show the whole bunch and its stalk in daylight.")}</p>
-        {view==='top'&&(treeMessage?<p className="alert" role="status">{treeMessage}</p>:treeStatus&&<p className="upload-mode">{t("Tree counting ·")} <strong>{treeStatus.is_mock?t('Demo counts'):'Gemini'}</strong></p>)}
+        {view==='top'&&<TreeProviderSelect selection={treeProvider} disabled={busy||locked}/>}
         <label className={'drop '+(drag===view?'drag': '')} onDragOver={e=>{e.preventDefault();setDrag(view)}} onDragLeave={()=>setDrag('')} onDrop={e=>{e.preventDefault();setDrag('');void upload(e.dataTransfer.files,view)}}>
           <CloudUpload size={28}/><strong>{t("Drop images here or browse")}</strong><span>{t("JPEG, PNG or WebP · 20 MB each")}</span><input aria-label={view==='top'?t('Upload top-view images'):t('Upload close-view images')} disabled={busy||locked} type="file" multiple accept="image/jpeg,image/png,image/webp" onChange={e=>{void upload(e.target.files,view);e.target.value=''}}/>
         </label>
@@ -629,6 +678,7 @@ function useSurveyDetail(path: string, step: string) {
 }
 
 const treeStageLabels: Record<string,string> = {
+  'local palm detection':'Running the local palm model',
   'image preprocessing':'Image preprocessing',
   'crown detection':'Crown detection',
   'species classification':'Species classification',
@@ -754,6 +804,7 @@ export function SurveyPage({user}: {user:User}) {
     </>:current==='upload'&&capture?<UploadStage key={s._id} detail={data} reload={reload} farmer={farmer}/>:
     current==='progress'&&capture?<div className="dashboard-grid plan-grid"><Panel title={t("Image Checks")}>
       {job?<div className="progress-card"><div className="progress-icon">{job.kind==='tree'?<Sprout size={29}/>:<Camera size={29}/>}</div>
+      {job.tree_provider&&<p>{t('Tree counting provider')} · {t(treeProviderNames[job.tree_provider])}</p>}
       {job.kind==='both'&&<p>{t(job.phase==='both'?'Analyze both modules':job.phase==='fruit'?'Fruit health':'Tree counting')}
         {job.tree_status&&<> · {t('Tree counting')}: {label(job.tree_status)}</>}{job.fruit_status&&<> · {t('Fruit health')}: {label(job.fruit_status)}</>}</p>}
       {job.kind==='tree'?
