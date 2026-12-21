@@ -18,6 +18,7 @@ from backend.tree_count.telemetry import TreeTelemetry
 from .auth import role, user_required
 from .database import now
 from .engine import AnalysisError, LABELS, StoredEvaluation, evaluate, evaluate_harvest_time
+from .local_tree import LocalTreeFailure
 from .surveys import editable, get_survey, require_analysis_mode, revise, stored_image
 from .ownership import capture_allowed, context, staff
 from .tree_counting import GeminiTreeProvider
@@ -44,6 +45,7 @@ class Run(BaseModel):
 
 
 class TreeRun(Run):
+    provider: Literal["gemini", "local"] | None = None
     scan_mode: Literal["regional", "overview"] = "regional"
     palms_only: bool = False
     verify: bool = True
@@ -61,6 +63,15 @@ class CombinedRun(BaseModel):
 def unlock_survey(db, job):
     db.surveys.update_one({"_id": job["survey_id"], "running_job": job["_id"]},
                           {"$unset": {"running_job": ""}, "$inc": {"revision": 1}, "$set": {"updated_at": now()}})
+
+
+def tree_provider(app, name=None):
+    default = app.state.tree
+    if default and default.name == "gemini" and name == "local":
+        return app.state.local_tree
+    if default and name in (None, default.name):
+        return default
+    return None
 
 
 def run_tree_job(app, job, specs, data, actor_id, combined=False):
@@ -86,21 +97,24 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
         capture_allowed(survey, actor)
         if survey.get("running_job") != job_id:
             raise PermissionError("Tree job no longer owns the survey.")
-        options = data.tree_options()
-        with app.state.tree.batch(**options) as batch:
+        provider = tree_provider(app, job.get("tree_provider"))
+        if provider is None:
+            raise RuntimeError("Tree counting provider is unavailable.")
+        options = data.tree_options() if isinstance(provider, GeminiTreeProvider) else {}
+        with provider.batch(**options) as batch:
             for (original,) in specs:
                 image = stored_image(survey, original["_id"])
                 if image["view"] != "top" or image["grid_id"] != original["grid_id"]:
                     raise ValueError("Tree job image changed after submission.")
                 telemetry = TreeTelemetry(stage)
                 result = {"_id": f"{job_id}-{image['_id']}", "survey_id": survey_id, "job_id": job_id, **context(job),
-                          "kind": "tree", "image_ids": [image["_id"]], "created_at": now(),
-                          "analysis_config": options}
+                          "kind": "tree", "tree_provider": provider.name, "image_ids": [image["_id"]],
+                          "created_at": now(), "analysis_config": options}
                 has_annotation = False
                 error = None
                 try:
                     if batch_error:
-                        raise GeminiFailure(f"Skipped after a provider failure. {batch_error}")
+                        raise type(batch_error)(f"Skipped after a provider failure. {batch_error}")
                     with telemetry.time("gridfs_read"):
                         with app.state.bucket.open_download_stream(ObjectId(image["grid_id"])) as file:
                             content = file.read()
@@ -117,10 +131,10 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
                         tree.annotated_image_url = f"/api/v1/tree-count/results/{result['_id']}/annotation"
                     result["record"] = tree.model_dump()
                     result["source"] = "mock" if tree.is_mock else "provider"
-                except GeminiFailure as failure:
+                except (GeminiFailure, LocalTreeFailure) as failure:
                     error = str(failure)
                     if failure.stop_batch:
-                        batch_error = error
+                        batch_error = failure
                 except Exception:
                     error = "This image could not be processed. Check the inputs and retry."
                 if error and has_annotation:
@@ -271,12 +285,6 @@ def plan_run(app, survey, data, kind):
     images = [stored_image(survey, key) for key in dict.fromkeys(data.image_ids)]
     if not images or any(item["view"] != ("top" if kind == "tree" else "close") for item in images):
         raise HTTPException(422, "Choose images from the matching category.")
-    if kind == "tree":
-        provider = app.state.tree
-        if not provider:
-            raise HTTPException(503, "Tree counting is disabled.")
-        if isinstance(provider, GeminiTreeProvider) and provider.configuration_error:
-            raise HTTPException(503, provider.configuration_error)
     if kind == "tree" and data.retry_result_id:
         if len(images) != 1:
             raise HTTPException(422, "A tree-count retry requires exactly one image.")
@@ -284,10 +292,19 @@ def plan_run(app, survey, data, kind):
                                      sort=[("created_at", -1)])
         if latest is None or latest["_id"] != data.retry_result_id or latest["analysis_status"] != "failed":
             raise HTTPException(409, "This image no longer has that failed tree-count attempt to retry.")
-        if latest.get("analysis_config"):
-            # Reuse the failed request's exact settings so its staged checkpoint remains valid.
+        previous_provider = latest.get("tree_provider")
+        if data.provider is None and previous_provider in {"gemini", "local"}:
+            data = data.model_copy(update={"provider": previous_provider})
+        # Reuse the failed Gemini request's settings when retrying the same provider.
+        # An explicitly selected different provider starts its own analysis.
+        if latest.get("analysis_config") and previous_provider in (None, data.provider):
             data = data.model_copy(update=latest["analysis_config"])
     if kind == "tree":
+        provider = tree_provider(app, data.provider)
+        if not provider:
+            raise HTTPException(503, "The requested tree counting provider is disabled." if data.provider else "Tree counting is disabled.")
+        if provider.configuration_error:
+            raise HTTPException(503, provider.configuration_error)
         if not data.verify:
             data = data.model_copy(update={"verification_model": None})
         if isinstance(provider, GeminiTreeProvider):
@@ -313,11 +330,13 @@ def plan_run(app, survey, data, kind):
     return specs, data
 
 
-def queue_job(app, survey, kind, groups, worker, args, actor_id):
+def queue_job(app, survey, kind, groups, worker, args, actor_id, *, tree_provider_name=None):
     db = app.state.db
     job = {"_id": uuid4().hex, "survey_id": survey["_id"], "kind": kind, **context(survey),
            "image_ids": [image["_id"] for group in groups for image in group], "status": "queued",
            "active": True, "total": len(groups), "done": 0, "failed": 0, "created_at": now()}
+    if tree_provider_name:
+        job["tree_provider"] = tree_provider_name
     revise(db, survey, lambda row: row.update(running_job=job["_id"]))
     try:
         db.jobs.insert_one(job)
@@ -337,7 +356,8 @@ def submit(request, data, user, kind):
     capture_allowed(survey, user)
     editable(survey)
     specs, data = plan_run(app, survey, data, kind)
-    return queue_job(app, survey, kind, specs, run_job, (specs, data), user["_id"])
+    return queue_job(app, survey, kind, specs, run_job, (specs, data), user["_id"],
+                     tree_provider_name=(data.provider or app.state.tree.name) if kind == "tree" else None)
 
 
 @router.post("/analysis/both", status_code=202)
@@ -351,7 +371,8 @@ def analyze_both(data: CombinedRun, request: Request, user=Depends(user_required
     editable(survey)
     tree, tree_config = plan_run(app, survey, data.tree.model_copy(update={"mode": "batch"}), "tree")
     fruit, fruit_config = plan_run(app, survey, data.fruit, "fruit")
-    return queue_job(app, survey, "both", tree+fruit, run_combined_job, (tree, fruit, tree_config, fruit_config), user["_id"])
+    return queue_job(app, survey, "both", tree+fruit, run_combined_job, (tree, fruit, tree_config, fruit_config), user["_id"],
+                     tree_provider_name=tree_config.provider or app.state.tree.name)
 
 
 @router.get("/fruit/models")
@@ -407,9 +428,22 @@ def tree_models(request: Request, check: bool = False, user=Depends(user_require
 def tree_status(request: Request, user=Depends(user_required)):
     provider = request.app.state.tree
     status = {"provider": provider.name if provider else "disabled", "is_mock": bool(provider and provider.name == "mock")}
-    if isinstance(provider, GeminiTreeProvider) and provider.configuration_error:
+    if provider and provider.configuration_error:
         status["error"] = provider.configuration_error
     return status
+
+
+@router.get("/tree-count/providers")
+def tree_providers(request: Request, user=Depends(user_required)):
+    default = tree_provider(request.app)
+    local = tree_provider(request.app, "local")
+    return {
+        "default": default.name if default else None,
+        "providers": [
+            {"name": provider.name, "error": provider.configuration_error}
+            for provider in (default, local) if provider
+        ],
+    }
 
 
 @router.get("/jobs/{ident}")

@@ -22,3 +22,5 @@ class Settings:
         self.max_upload = 20 * 1024 * 1024
         self.tree_provider = (values.get("TREE_COUNT_PROVIDER") or "gemini").strip().lower()
         self.tree_gemini_api_key = (values.get("TREE_COUNT_GEMINI_API_KEY") or "").strip()
+        self.tree_local_dir = (values.get("TREE_COUNT_LOCAL_DIR") or "").strip()
+        self.tree_local_python = (values.get("TREE_COUNT_LOCAL_PYTHON") or "").strip()

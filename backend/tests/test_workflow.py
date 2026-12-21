@@ -361,6 +361,67 @@ class WorkflowTests(unittest.TestCase):
             self.assertIsNone(record["verification_model"])
             listing.assert_called_once()
 
+    def test_local_provider_keeps_its_worker_and_retry_when_gemini_settings_exist(self):
+        from contextlib import nullcontext
+        from backend.app.local_tree import LocalTreeFailure, LocalTreeResult
+
+        class LocalFixture:
+            name = "local"
+            configuration_error = None
+
+            def __init__(self):
+                self.calls = 0
+
+            def batch(self):
+                return nullcontext(self)
+
+            def committed(self):
+                pass
+
+            def analyze(self, survey_id, image, content, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    raise LocalTreeFailure("Fixture local failure")
+                return LocalTreeResult(survey_id=survey_id, image_id=image["_id"], is_mock=False,
+                                       total_tree_count=3, tree_counts_by_type={"oil_palm": 3},
+                                       detector_profile="fixture", trees=[])
+
+        self.app.state.tree = provider_for("gemini", "gemini-fixture")
+        local = self.app.state.local_tree = LocalFixture()
+        headers = self.login("supervisor")
+        survey_id = self.new_survey(headers)["_id"]
+        ids = {}
+        for color, view in [("green", "top"), ("orange", "close")]:
+            upload = self.client.post(f"/api/v1/surveys/{survey_id}/images", headers=headers, data={"view": view},
+                                      files={"image": (color + ".png", self.photo(color), "image/png")})
+            self.assertEqual(upload.status_code, 201, upload.text)
+            ids[view] = upload.json()["_id"]
+        providers = self.client.get("/api/v1/tree-count/providers", headers=headers).json()
+        self.assertEqual({p["name"] for p in providers["providers"]}, {"gemini", "local"})
+        selection = {"survey_id": survey_id, "image_ids": [ids["top"]], "provider": "local",
+                     "model": "inapplicable-gemini-model", "scan_mode": "overview"}
+        with patch("backend.app.engine.generation_models") as listing:
+            first = self.client.post("/api/v1/tree-count/analyze", headers=headers, json=selection)
+            self.assertEqual(first.status_code, 202, first.text)
+            self.assertEqual(self.wait_job(first.json()["_id"], headers)["status"], "failed")
+            failed = self.app.state.db.results.find_one({"job_id": first.json()["_id"]})
+            self.assertEqual(failed["tree_provider"], "local")
+            self.assertEqual(failed["analysis_config"], {})
+            retry = self.client.post("/api/v1/tree-count/analyze", headers=headers, json={
+                "survey_id": survey_id, "image_ids": [ids["top"]], "retry_result_id": failed["_id"],
+            })
+            self.assertEqual(retry.status_code, 202, retry.text)
+            job = self.wait_job(retry.json()["_id"], headers)
+            self.assertEqual((job["status"], job["tree_provider"]), ("completed", "local"))
+            combined = self.client.post("/api/v1/analysis/both", headers=headers, json={
+                "tree": selection, "fruit": {"survey_id": survey_id, "image_ids": [ids["close"]]},
+            })
+            self.assertEqual(combined.status_code, 202, combined.text)
+            job = self.wait_job(combined.json()["_id"], headers)
+            self.assertEqual((job["status"], job["tree_provider"], job["done"]), ("completed", "local", 2))
+            self.assertEqual(local.calls, 3)
+            listing.assert_not_called()
+
     def test_tree_batch_reuses_client_and_retries_only_pending_stage(self):
         self.app.state.tree = provider_for("gemini", "tree-only-fixture")
         headers = self.login("supervisor")

@@ -94,10 +94,20 @@ Enter the username or email in the sign-in form. Farmers can also use their Farm
 | `JWT_SECRET_KEY` | `backend/.env` | Required for API startup. The setup script generates it. |
 | `GEMINI_API_KEY` | `backend/.env` | Required for live Gemini fruit analysis and Gemini tree counting. The demo surveys and saved results are available without a key. |
 | `TREE_COUNT_PROVIDER` | `backend/.env` | Defaults to `gemini`. Set `mock` for deterministic demo counts or `disabled` to turn off tree counting. |
+| `TREE_COUNT_LOCAL_DIR` | `backend/.env` | Path to the trusted `palm-detection` checkout. Enables the local model alongside Gemini when `TREE_COUNT_PROVIDER=gemini`. |
+| `TREE_COUNT_LOCAL_PYTHON` | `backend/.env` | Optional path to the Python interpreter with the model dependencies installed. Defaults to `.venv-mps/bin/python` inside the model checkout. |
 | `VITE_API_BASE_URL` | `frontend/.env` | Optional API override. Defaults to `http://127.0.0.1:8000/api/v1`. Copy `frontend/.env.example` to create the file. |
 | `CORS_ORIGINS` | `backend/.env` | Allowed frontend origins. Update this if the frontend host or port changes. |
 
 Values set in the backend terminal environment take precedence over `backend/.env`. Restart the backend after changing its configuration and restart Vite after changing `frontend/.env`. Keep real API keys and the generated JWT secret in your local environment files.
+
+### Local palm counting
+
+On the machine that runs FastAPI, set `TREE_COUNT_LOCAL_DIR=~/palm-detection` in `backend/.env`. Use a checkout with the detector bundle under `output/refinement/` and the BioCLIP model and classifier under `weights/`. If the checkout has `weights/bioclip-oil-palm-assist.json`, its referenced checkpoint must also be present. On Windows, set `TREE_COUNT_LOCAL_PYTHON` to the model environment's `Scripts/python.exe`.
+
+After restarting FastAPI, choose **Local palm model** or **Gemini** under **Top View Images**. The local model counts palm crowns, with separate labels for oil palm, coconut, and uncertain species. Gemini can count additional tree and plant types, so the totals can cover different things. The selection also applies to tree retries and **Analyze both modules**. Fruit health uses Gemini and requires Gemini access.
+
+For dense canopy photos, the local model searches for additional crowns and checks some oil palm labels against tighter crops. The annotation shows purple markers for possible crowns outside the automatic count and gray markers for counted crowns whose species is uncertain.
 
 ## Troubleshooting
 
