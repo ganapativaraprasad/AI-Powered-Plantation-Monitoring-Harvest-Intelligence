@@ -10,9 +10,10 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from .gemini import GeminiFailure
+from .gemini import GeminiFailure, read_prompt
 from .schema import (
     Analyzer, PALM_SPECIES, SPECIES_NAMES, Species, TreeDetectionWithCrownCenter, TreeDetections,
+    TreeDetectionsWithCrownCenters,
 )
 from .v5 import V5Progress
 
@@ -38,6 +39,17 @@ class ImageScan:
     overview: tuple[TreeDetections, tuple[int, int]] | None = None
     overview_progress: V5Progress = field(default_factory=V5Progress)
     overview_failure: GeminiFailure | None = None
+    region_progress: dict[int, V5Progress] = field(default_factory=dict)
+    active_region: int | None = None
+    regional_duplicates: int = 0
+    region_count: int = 1
+
+    @property
+    def progress(self):
+        return self.region_progress.get(self.active_region, self.overview_progress)
+
+    def stages(self):
+        return [self.overview_progress, *self.region_progress.values()]
 
 
 def open_image(source: Path | BinaryIO):
@@ -91,11 +103,22 @@ def pixel_box(box, width, height):
 
 def draw_detection(canvas, record, colour, label):
     left, top, right, bottom = record["box_px"]
-    scale = max(0.45, min(canvas.shape[:2]) / 900)
+    scale = max(.35, min(.8, min(canvas.shape[:2]) / 1500))
+    label_width = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)[0][0]
+    if label_width > right - left and label_width:
+        scale = max(.35, scale * (right - left) / label_width)
     thickness = max(1, round(scale * 2))
     cv2.rectangle(canvas, (left, top), (right, bottom), colour, thickness)
+    center = record.get("crown_center_2d")
+    if center is not None:
+        y, x = center
+        point = (min(canvas.shape[1] - 1, round(x * canvas.shape[1] / 1000)),
+                 min(canvas.shape[0] - 1, round(y * canvas.shape[0] / 1000)))
+        radius = max(3, round(min(canvas.shape[:2]) / 450))
+        cv2.circle(canvas, point, radius + 1, (0, 0, 0), -1, cv2.LINE_AA)
+        cv2.circle(canvas, point, radius, colour, -1, cv2.LINE_AA)
     label_width = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)[0][0]
-    origin = (max(0, min(left, canvas.shape[1] - label_width - 2)), max(18, top - 5))
+    origin = (max(0, min(left, canvas.shape[1] - label_width - 2)), max(12, top - 3))
     cv2.putText(canvas, label, origin, cv2.FONT_HERSHEY_SIMPLEX,
                 scale, (0, 0, 0), thickness + 2, cv2.LINE_AA)
     cv2.putText(canvas, label, origin, cv2.FONT_HERSHEY_SIMPLEX,
@@ -139,6 +162,171 @@ def duplicate_tree(first, second, threshold):
     return True
 
 
+@dataclass(frozen=True)
+class ScanRegion:
+    # Pillow coordinates: left, top, right, bottom. Core regions partition the full image.
+    core: tuple[int, int, int, int]
+    crop: tuple[int, int, int, int]
+
+    def context(self):
+        left, top, right, bottom = self.crop
+        cx1, cy1, cx2, cy2 = self.core
+        core = [round(1000 * (cy1 - top) / (bottom - top)),
+                round(1000 * (cx1 - left) / (right - left)),
+                round(1000 * (cy2 - top) / (bottom - top)),
+                round(1000 * (cx2 - left) / (right - left))]
+        return (f"This is a crop of a larger plantation. The primary inspection region is {core} "
+                "in local [ymin,xmin,ymax,xmax] coordinates. Inspect every part of it; "
+                "the surrounding strips provide context for crowns crossing the boundary. "
+                "Use coordinates relative to this crop, never the full photograph. "
+                "Report supported crowns throughout the crop; software assigns each to one region.")
+
+
+def partition_regions(size, columns, rows):
+    width, height = size
+    regions = []
+    for row in range(rows):
+        for column in range(columns):
+            left, right = column * width // columns, (column + 1) * width // columns
+            top, bottom = row * height // rows, (row + 1) * height // rows
+            margin_x, margin_y = math.ceil((right - left) * .25), math.ceil((bottom - top) * .25)
+            regions.append(ScanRegion((left, top, right, bottom),
+                                      (max(0, left - margin_x), max(0, top - margin_y),
+                                       min(width, right + margin_x), min(height, bottom + margin_y))))
+    return regions
+
+
+def scan_regions(size):
+    width, height = size
+    # Split large scenes into a bounded grid. Inspect native crop detail independently.
+    columns = min(3, max(1, math.ceil(width / 768))) if width > 1000 else 1
+    rows = min(3, max(1, math.ceil(height / 768))) if height > 1000 else 1
+    return partition_regions(size, columns, rows)
+
+
+def recovery_regions(image, trees):
+    # Uncovered, textured green areas flag places worth a closer visual inspection.
+    # The mask only chooses crops; it never generates or estimates tree counts.
+    preview = image.copy()
+    preview.thumbnail((768, 768), Image.Resampling.LANCZOS)
+    rgb = np.asarray(preview)
+    height, width = rgb.shape[:2]
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    green = ((hsv[:, :, 0] >= 24) & (hsv[:, :, 0] <= 100) &
+             (hsv[:, :, 1] >= 35) & (hsv[:, :, 2] >= 40))
+    edges = cv2.Canny(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), 100, 180) > 0
+    covered = np.zeros((height, width), dtype=bool)
+    for tree in trees:
+        if tree.uncertain_detection:
+            continue
+        left, top, right, bottom = pixel_box(tree.box_2d, width, height)
+        covered[top:bottom + 1, left:right + 1] = True
+    uninspected = green & ~covered
+    columns = min(6, max(1, math.ceil(image.width / 450)))
+    rows = min(6, max(1, math.ceil(image.height / 450)))
+    ranked = []
+    for order, region in enumerate(partition_regions(image.size, columns, rows)):
+        left, top, right, bottom = region.core
+        sample = np.s_[top * height // image.height:bottom * height // image.height,
+                       left * width // image.width:right * width // image.width]
+        green_area = uninspected[sample]
+        if not green_area.size or green_area.mean() < .20:
+            continue
+        score = (green_area & edges[sample]).mean()
+        if score >= .07:
+            ranked.append((float(score), order, region))
+    return [region for _, _, region in sorted(ranked, key=lambda item: (-item[0], item[1]))[:8]]
+
+
+def map_region_tree(tree, region, size):
+    width, height = size
+    left, top, right, bottom = region.crop
+    crop_width, crop_height = right - left, bottom - top
+    ymin, xmin, ymax, xmax = tree.box_2d
+    center = crown_center(tree)
+    y, x = center if center is not None else ((ymin + ymax) / 2, (xmin + xmax) / 2)
+    px, py = left + x * crop_width / 1000, top + y * crop_height / 1000
+    core_left, core_top, core_right, core_bottom = region.core
+    # A crown belongs to exactly one core, including crowns centred on an image edge.
+    if not (core_left <= px < core_right or px == width == core_right):
+        return None
+    if not (core_top <= py < core_bottom or py == height == core_bottom):
+        return None
+    box = [max(0, math.floor(1000 * (top + ymin * crop_height / 1000) / height)),
+           max(0, math.floor(1000 * (left + xmin * crop_width / 1000) / width)),
+           min(1000, math.ceil(1000 * (top + ymax * crop_height / 1000) / height)),
+           min(1000, math.ceil(1000 * (left + xmax * crop_width / 1000) / width))]
+    mapped_center = [round(1000 * py / height), round(1000 * px / width)] if center is not None else None
+    return tree.model_copy(update={"box_2d": box, "crown_center_2d": mapped_center})
+
+
+def scan_region(image, analyzer, scan, region, index, max_side, *, recovery=False):
+    scan.active_region = index
+    progress = scan.region_progress.setdefault(index, V5Progress())
+    if progress.analysis is not None and progress.pending_stage is None:
+        analysis = progress.analysis
+    else:
+        encoded, _ = encode_image(image.crop(region.crop), max_side=max_side)
+        context = region.context()
+        if recovery:
+            context += "\n\n" + read_prompt("recover_v6.txt")
+        analysis = analyzer.analyze(encoded, progress=progress, region_context=context)
+    local = []
+    for tree in analysis.trees:
+        if recovery and (tree.uncertain_detection or crown_center(tree) is None):
+            continue
+        mapped = map_region_tree(tree, region, image.size)
+        if mapped is not None:
+            local.append(mapped)
+    unique = deduplicate(sorted(local, key=tree_priority), .7, duplicate_tree)
+    return unique, len(local) - len(unique)
+
+
+def merge_region_candidates(candidates):
+    # Independent crops can place the same hub just to either side of a core boundary.
+    # Allow looser box overlap across different crop scales, but still require close centres.
+    kept = []
+    duplicates = 0
+    for tree, region in sorted(candidates, key=lambda item: tree_priority(item[0])):
+        if any(other_region != region and duplicate_tree(tree, other, .25 if crown_center(tree) is not None and crown_center(other) is not None else .7)
+               for other, other_region in kept):
+            duplicates += 1
+        else:
+            kept.append((tree, region))
+    return kept, duplicates
+
+
+def recover_uncovered_trees(image, analyzer, scan, base_candidates, max_side, primary_count):
+    regions = recovery_regions(image, [tree for tree, _ in base_candidates])
+    candidates = list(base_candidates)
+    duplicates = 0
+    for index, region in enumerate(regions, start=primary_count):
+        trees, removed = scan_region(image, analyzer, scan, region, index, max_side, recovery=True)
+        duplicates += removed
+        candidates.extend((tree, index) for tree in trees)
+    kept, removed = merge_region_candidates(candidates)
+    return kept, duplicates + removed, len(regions)
+
+
+def analyze_regions(image, analyzer, scan, max_side):
+    regions = scan_regions(image.size)
+    if len(regions) == 1:
+        encoded, submitted_size = encode_image(image, max_side=max_side)
+        return analyzer.analyze(encoded, progress=scan.overview_progress), submitted_size, 1
+    candidates = []
+    duplicates = 0
+    for index, region in enumerate(regions):
+        trees, removed = scan_region(image, analyzer, scan, region, index, max_side)
+        duplicates += removed
+        candidates.extend((tree, index) for tree in trees)
+    kept, removed = merge_region_candidates(candidates)
+    duplicates += removed
+    kept, removed, refined_count = recover_uncovered_trees(image, analyzer, scan, kept, max_side, len(regions))
+    scan.active_region = None
+    scan.regional_duplicates = duplicates + removed
+    return TreeDetectionsWithCrownCenters(trees=[tree for tree, _ in kept]), image.size, len(regions) + refined_count
+
+
 def analyze_image(
     source: Path | BinaryIO, name: str, analyzer: Analyzer, duplicate_iou: float,
     *, palms_only=False, max_side=2048, scan=None, telemetry=None, annotate_partial=True,
@@ -147,32 +335,35 @@ def analyze_image(
     if scan is None:
         scan = ImageScan()
     version = getattr(analyzer, "active_version", None)
-    v5 = version == "v5"
+    staged = version in {"v5", "v6"}
     scan.overview_failure = None
     with telemetry.phase("image_preprocessing", "image preprocessing") if telemetry else nullcontext():
         image = open_image(source)
-        if scan.overview is None:
+        if scan.overview is None and version != "v6":
             encoded, submitted_size = encode_image(image, max_side=max_side)
     if scan.overview is None:
         try:
-            analysis = (analyzer.analyze(encoded, progress=scan.overview_progress)
-                        if v5 else analyzer.analyze(encoded))
+            if version == "v6":
+                analysis, submitted_size, scan.region_count = analyze_regions(image, analyzer, scan, max_side)
+            else:
+                analysis = (analyzer.analyze(encoded, progress=scan.overview_progress)
+                            if staged else analyzer.analyze(encoded))
             scan.overview = analysis, submitted_size
         except GeminiFailure as error:
-            provisional = scan.overview_progress.analysis
-            if not v5 or provisional is None:
-                raise
             scan.overview_failure = error
-            if not annotate_partial:
+            # A regional failure must not be presented as the complete image count.
+            provisional = scan.overview_progress.analysis
+            if not staged or provisional is None or scan.region_progress or not annotate_partial:
                 raise
             analysis = provisional
+            submitted_size = image.size if version == "v6" else submitted_size
     else:
         analysis, submitted_size = scan.overview
     with telemetry.phase("result_preparation", "preparing results") if telemetry else nullcontext():
         allowed_species = PALM_SPECIES if palms_only else set(Species)
         full_trees = [tree for tree in analysis.trees if tree.species in allowed_species]
         trees = deduplicate(sorted(full_trees, key=tree_priority), duplicate_iou, duplicate_tree)
-        duplicates = len(full_trees) - len(trees)
+        duplicates = scan.regional_duplicates + len(full_trees) - len(trees)
         with telemetry.time("annotation_generation") if telemetry else nullcontext():
             tree_records, jpeg = annotate(image, trees)
     prediction = {
@@ -180,8 +371,10 @@ def analyze_image(
         "status": "partial" if scan.overview_failure else "ok",
         "model": analyzer.model,
         "prompt_version": version if isinstance(version, str) else None,
-        "analysis_method": ("Staged crown detection, species classification and selective verification"
-                            if v5 else "Combined crown and species scan"),
+        "analysis_method": ("Overlapping regional crown detection and species classification" if version == "v6" and scan.region_count > 1
+                            else "Staged crown detection, species classification and selective verification"
+                            if staged else "Combined crown and species scan"),
+        "scan_regions": scan.region_count,
         "image_size": list(image.size),
         "submitted_size": list(submitted_size),
         "tree_scope": "palms" if palms_only else "all",
@@ -194,7 +387,7 @@ def analyze_image(
     }
     if scan.overview_failure is not None:
         prediction["overview_review"] = {
-            "pending_stage": scan.overview_progress.pending_stage,
+            "pending_stage": scan.progress.pending_stage,
             "error": str(scan.overview_failure),
         }
     return prediction, jpeg.tobytes()

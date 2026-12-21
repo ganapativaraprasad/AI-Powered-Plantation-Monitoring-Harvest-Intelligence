@@ -43,8 +43,8 @@ class FruitEngine:
             self._model_access = (fingerprint, monotonic() + 600, listed)
             return listed
 
-    def models(self, check=False):
-        settings = self.settings()
+    def models(self, check=False, *, settings=None):
+        settings = settings or self.settings()
         listed = self._listed_models(settings) if check else None
         available = [model for model in MODELS if listed is not None and model in listed]
         preferred = (settings.model, settings.fallback_model, *available)

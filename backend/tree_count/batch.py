@@ -1,4 +1,4 @@
-"""Reuse transport within a batch and retain validated V5 stages for a short retry window."""
+"""Reuse transport within a batch and retain validated stages and regions for a short retry window."""
 
 from collections import OrderedDict
 from hashlib import sha256
@@ -6,7 +6,7 @@ from io import BytesIO
 from threading import Lock
 from time import monotonic
 
-from .gemini import GeminiFailure
+from .gemini import DEFAULT_MODEL, GeminiFailure
 from .pipeline import ImageScan
 from .tree_counting import TreeCounter
 
@@ -46,9 +46,14 @@ class ScanCheckpoints:
 
 
 class TreeBatch:
-    def __init__(self, api_key, checkpoints):
+    def __init__(self, api_key, checkpoints, *, model=None, scan_mode="regional", palms_only=False,
+                 verify=True, verification_model=None):
         self._key = api_key
         self._checkpoints = checkpoints
+        self.verification_enabled = verify
+        self.verification_model = verification_model if verify else None
+        self._options = {"model": model or DEFAULT_MODEL, "prompt_version": "v6" if scan_mode == "regional" else "v5",
+                         "palms_only": palms_only, "verify": verify, "verification_model": self.verification_model}
         self._counter = None
         self._last_key = None
 
@@ -66,29 +71,28 @@ class TreeBatch:
         if digest != image["digest"]:
             raise ValueError("Stored tree image digest mismatch.")
         if self._counter is None:
-            self._counter = TreeCounter(api_key=self._key)
+            self._counter = TreeCounter(api_key=self._key, **self._options)
         counter = self._counter
         # This store belongs to one configured provider and its credential. Tree
-        # requests use fixed image settings and V5 verification is always enabled.
+        # Retry checkpoints must also match the selected analysis and verification settings.
         key = (survey_id, actor_id, image["_id"], image.get("grid_id"), digest,
-               counter.model, counter.active_version, counter.palms_only)
+               counter.model, counter.active_version, counter.palms_only, counter.verify, counter.verification_model)
         deadline, scan = self._checkpoints.take(key) if actor_id is not None else (None, ImageScan())
-        progress = scan.overview_progress
         if telemetry is not None:
-            telemetry.resumed_stages.extend(name for name, value in (
-                ("crown_detection", progress.detection),
-                ("species_classification", progress.classification),
-                ("selective_verification", progress.verification),
-            ) if value is not None)
+            telemetry.resumed_stages.extend(name for name, attribute in (
+                ("crown_detection", "detection"),
+                ("species_classification", "classification"),
+                ("selective_verification", "verification"),
+            ) if any(getattr(progress, attribute) is not None for progress in scan.stages()))
         try:
             return counter.predict(BytesIO(content), image["name"], scan=scan,
                                    telemetry=telemetry, annotate_partial=False)
         except GeminiFailure as failure:
             if scan.overview_failure is not None:
-                raise GeminiFailure(f"Tree count stopped during {progress.pending_stage}. {failure}",
+                raise GeminiFailure(f"Tree count stopped during {scan.progress.pending_stage}. {failure}",
                                     stop_batch=failure.stop_batch) from None
             raise
         finally:
-            if deadline is not None and progress.detection is not None:
+            if deadline is not None and any(progress.detection is not None for progress in scan.stages()):
                 self._checkpoints.save(key, deadline, scan)
                 self._last_key = key
