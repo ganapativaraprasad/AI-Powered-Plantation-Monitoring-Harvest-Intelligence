@@ -108,6 +108,7 @@ def snapshot(db, survey, kind):
             if count is None:
                 continue
             item.update(count=count, species=record.get("tree_counts_by_type", {}),
+                        tree_provider=result.get("tree_provider", "gemini"),
                         verified_oil_palm=result.get("verification", {}).get("count"))
         else:
             bunches = record.get("individual_bunches") or [record]

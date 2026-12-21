@@ -9,6 +9,7 @@ from pymongo.errors import PyMongoError
 from . import analysis, auth, harvests, registry, reports, surveys
 from .database import connect, prepare
 from .engine import FruitEngine
+from .local_tree import LocalTreeProvider
 from .settings import Settings
 from .tree_counting import provider_for
 
@@ -37,6 +38,7 @@ def create_app(settings=None, engine=None):
     if settings.tree_provider == "gemini" and not tree_key:
         tree_key = app.state.engine.settings().api_key
     app.state.tree = provider_for(settings.tree_provider, tree_key)
+    app.state.local_tree = LocalTreeProvider(settings.tree_local_dir, settings.tree_local_python)
     app.add_middleware(CORSMiddleware, allow_origins=list(settings.origins), allow_credentials=True,
                        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], allow_headers=["*"])
     for router in (auth.router, surveys.router, analysis.router, harvests.router, registry.router, reports.router):

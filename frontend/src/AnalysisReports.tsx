@@ -5,7 +5,7 @@ import { api, errorMessage, type User } from './api'
 import { t } from './language'
 import { Badge, Empty, Header, label, Panel, Pending, prettyDate, useData } from './shared'
 import { Facts, FilterBar, FilterInput, fmt, Pager, Table, useLocalPage, useTable, type Page } from './farmers/tables'
-import type { AnalysisReport, ReportKind, ReportStatus, SurveyDetail } from './types'
+import { treeProviderNames, type AnalysisReport, type ReportKind, type ReportStatus, type SurveyDetail } from './types'
 
 export const reportTitles:Record<ReportKind,string>={tree:'Tree Count Report',health:'Fruit Health Report',harvest:'Harvest Report'}
 const statusLabels:[ReportStatus,string][]=[
@@ -201,17 +201,20 @@ function ReportEvidence({report,surveyId,kind}:{report:AnalysisReport;surveyId:s
   const view=kind==='tree'?'tree':'fruit'
   const page=useLocalPage((report.items||[]).map(row=>({...row,_id:row.result_id})),surveyId+kind)
   const evidence=(id:string)=>'/surveys/'+surveyId+'/results?'+new URLSearchParams({view,result:id})
+  const hasLocalCounts=report.items?.some(item=>item.tree_provider==='local')
   return <>
     <Facts items={[
       ['Saved by',report.saved_by],['Images analyzed',(report.images_count??0)+' / '+(report.images_uploaded??0)],
       ['Observation date',prettyDate(report.observed_on)],
-      ...(kind==='tree'?[['Total trees across images',fmt(report.total_count)] as [string,string]]:[]),
+      ...(kind==='tree'?[[hasLocalCounts?'Total detections across images':'Total trees across images',fmt(report.total_count)] as [string,string]]:[]),
       ['Report notes',report.notes||'—'],
     ]}/>
     {kind==='tree'&&<p className="muted">{t('Counts cover the analyzed images. Overlapping views may count the same trees twice.')}</p>}
+    {kind==='tree'&&hasLocalCounts&&<p className="muted">{t('The local model counts palm crowns. Gemini also counts other trees and banana plants.')}</p>}
     <Table items={page.items} rowTo={row=>evidence(row.result_id)} columns={[
       {label:'Images',value:row=>row.images.join(', ')},
       ...(kind==='tree'?[{label:'Tree Count',numeric:true,value:(row:NonNullable<AnalysisReport['items']>[number])=>fmt(row.count)},
+        {label:'Tree counting provider',value:(row:NonNullable<AnalysisReport['items']>[number])=>row.tree_provider?t(treeProviderNames[row.tree_provider]):'—'},
         {label:'Verified Oil Palm Count',numeric:true,value:(row:NonNullable<AnalysisReport['items']>[number])=>fmt(row.verified_oil_palm)},
       ]:[{label:'Fruit health',value:(row:NonNullable<AnalysisReport['items']>[number])=><ul>{row.findings?.map((item,i)=><li key={i}>
         {[item.condition,item.validated_maturity,item.harvest_disposition].filter(Boolean).map(label).join(' · ')||'—'}</li>)}</ul>}]),

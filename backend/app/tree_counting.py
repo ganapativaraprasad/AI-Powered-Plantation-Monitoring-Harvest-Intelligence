@@ -32,11 +32,13 @@ class TreeBatchProvider(Protocol):
 
 class TreeProvider(Protocol):
     name: str
+    configuration_error: str | None
     def batch(self) -> ContextManager[TreeBatchProvider]: ...
 
 
 class MockTreeProvider:
     name = "mock"
+    configuration_error = None
 
     def batch(self):
         return nullcontext(self)
