@@ -24,7 +24,7 @@ def response(**data):
 
 def fixture_analyzer():
     with patch("backend.tree_count.gemini.genai.Client"):
-        return TreeCounter(api_key="fixture")
+        return TreeCounter(api_key="fixture", prompt_version="v5")
 
 
 def crown(box, center, *, doubtful=False, palm=True):
@@ -57,7 +57,7 @@ class V5Tests(unittest.TestCase):
             return real_client(**kwargs)
 
         with patch("backend.tree_count.gemini.genai.Client", side_effect=local_client):
-            counter = TreeCounter(api_key="tree-only-fixture")
+            counter = TreeCounter(api_key="tree-only-fixture", prompt_version="v5")
             try:
                 phases = []
                 counter.telemetry = TreeTelemetry(phases.append)
@@ -79,7 +79,7 @@ class V5Tests(unittest.TestCase):
         self.assertEqual(len(body["contents"][0]["parts"]), 2)
 
     def test_tree_counter_uses_tree_only_legacy_prompts_in_palm_scope(self):
-        for version in PROMPT_VERSIONS[1:]:
+        for version in (version for version in PROMPT_VERSIONS if version not in {"v5", "v6"}):
             with self.subTest(version=version), patch("backend.tree_count.gemini.genai.Client") as client:
                 counter = TreeCounter(api_key="fixture", palms_only=True, prompt_version=version)
                 self.addCleanup(counter.close)
@@ -100,7 +100,7 @@ class V5Tests(unittest.TestCase):
 
     def test_tree_counter_uses_crown_centres_when_deduplicating(self):
         with patch("backend.tree_count.gemini.genai.Client") as client:
-            counter = TreeCounter(api_key="fixture")
+            counter = TreeCounter(api_key="fixture", prompt_version="v5")
             self.addCleanup(counter.close)
             generate = client.return_value.models.generate_content
             partial = crown([0, 500, 200, 700], [100, 600], palm=False)

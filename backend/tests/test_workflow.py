@@ -275,7 +275,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(result["source"], "provider")
         record = result["record"]
         self.assertFalse(record["is_mock"])
-        self.assertEqual(record["prompt_version"], "v5")
+        self.assertEqual(record["prompt_version"], "v6")
         self.assertEqual(record["total_tree_count"], 2)
         self.assertEqual(record["tree_counts_by_type"]["oil_palm"], 1)
         self.assertEqual(record["tree_counts_by_type"]["coconut"], 1)
@@ -294,6 +294,72 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual((jpeg.format, jpeg.size), ("JPEG", (128, 128)))
         self.app.state.db.surveys.update_one({"_id": survey["_id"]}, {"$set": {"organization_id": "different-organization"}})
         self.assertEqual(self.client.get(annotation_url, headers=manager).status_code, 404)
+
+    def test_tree_settings_use_tree_project_and_reach_single_and_combined_workers(self):
+        self.app.state.tree = provider_for("gemini", "tree-settings-fixture")
+        headers = self.login("supervisor")
+        survey_id = self.new_survey(headers)["_id"]
+        path = f"/api/v1/surveys/{survey_id}/images"
+        ids = {}
+        for color, view in [("green", "top"), ("orange", "close")]:
+            upload = self.client.post(path, headers=headers, data={"view": view},
+                                      files={"image": (color + ".png", self.photo(color), "image/png")})
+            self.assertEqual(upload.status_code, 201, upload.text)
+            ids[view] = upload.json()["_id"]
+        available = {"gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"}
+        selection = {"survey_id": survey_id, "image_ids": [ids["top"]], "model": "gemini-3.6-flash",
+                     "scan_mode": "overview", "palms_only": True, "verify": True,
+                     "verification_model": "gemini-3.8-flash"}
+        with (patch("backend.app.engine.generation_models", return_value=frozenset(available)) as listing,
+              patch("backend.tree_count.gemini.genai.Client") as gemini):
+            catalog = self.client.get("/api/v1/tree-count/models?check=true", headers=headers)
+            self.assertEqual(catalog.status_code, 200, catalog.text)
+            self.assertEqual({item["id"] for item in catalog.json()["models"] if item["available"]}, available)
+            self.assertEqual(listing.call_args.args[0].api_key, "tree-settings-fixture")
+            generate = gemini.return_value.models.generate_content
+            generate.side_effect = [gemini_response(crowns=[crown([0, 0, 500, 500], [200, 200])]),
+                                    gemini_response(labels=[label(1, "other_palm", True)]),
+                                    SimpleNamespace(candidates=[])]
+            invalid = self.client.post("/api/v1/tree-count/analyze", headers=headers, json={**selection, "model": "gemini-unknown"})
+            self.assertEqual(invalid.status_code, 422, invalid.text)
+            job = self.client.post("/api/v1/tree-count/analyze", headers=headers, json=selection)
+            self.assertEqual(job.status_code, 202, job.text)
+            self.assertEqual(self.wait_job(job.json()["_id"], headers)["status"], "failed")
+            failed = self.app.state.db.results.find_one({"job_id": job.json()["_id"]})
+            self.assertEqual(failed["analysis_config"]["scan_mode"], "overview")
+            self.assertEqual([call.kwargs["model"] for call in generate.call_args_list],
+                             ["gemini-3.6-flash", "gemini-3.6-flash", "gemini-3.8-flash"])
+            generate.reset_mock()
+            generate.side_effect = [gemini_response(decisions=[{"id": 1, "species": "oil_palm"}])]
+            retry = self.client.post("/api/v1/tree-count/analyze", headers=headers, json={
+                "survey_id": survey_id, "image_ids": [ids["top"]], "retry_result_id": failed["_id"],
+            })
+            self.assertEqual(retry.status_code, 202, retry.text)
+            self.assertEqual(self.wait_job(retry.json()["_id"], headers)["status"], "completed")
+            generate.assert_called_once()
+            self.assertEqual(generate.call_args.kwargs["model"], "gemini-3.8-flash")
+            record = self.app.state.db.results.find_one({"job_id": retry.json()["_id"]})["record"]
+            self.assertEqual((record["model_version"], record["prompt_version"], record["tree_scope"]),
+                             ("gemini-3.6-flash", "v5", "palms"))
+            self.assertEqual(record["tree_counts_by_type"]["oil_palm"], 1)
+            self.assertEqual(record["verification_model"], "gemini-3.8-flash")
+            generate.reset_mock()
+            generate.side_effect = [gemini_response(crowns=[crown([0, 0, 500, 500], [200, 200])]),
+                                    gemini_response(labels=[label(1, "oil_palm", True)])]
+            combined = self.client.post("/api/v1/analysis/both", headers=headers, json={
+                "tree": {**selection, "scan_mode": "regional", "verify": False, "palms_only": False},
+                "fruit": {"survey_id": survey_id, "image_ids": [ids["close"]], "model": "fruit-fixture"},
+            })
+            self.assertEqual(combined.status_code, 202, combined.text)
+            self.assertEqual(self.wait_job(combined.json()["_id"], headers)["status"], "completed")
+            self.assertEqual(generate.call_count, 2)
+            record = self.app.state.db.results.find_one({"job_id": combined.json()["_id"], "kind": "tree"})["record"]
+            self.assertEqual(record["prompt_version"], "v6")
+            self.assertFalse(record["verification_enabled"])
+            self.assertEqual(record["tree_scope"], "all")
+            self.assertEqual(record["tree_counts_by_type"]["other_palm"], 1)
+            self.assertIsNone(record["verification_model"])
+            listing.assert_called_once()
 
     def test_tree_batch_reuses_client_and_retries_only_pending_stage(self):
         self.app.state.tree = provider_for("gemini", "tree-only-fixture")

@@ -80,11 +80,13 @@ def checked_labels(items, allowed):
     return {key: value for key, value in result.items() if key not in repeated}
 
 
-def run_v5(generate, read_prompt, image, state, *, palms_only):
+def run_v5(generate, read_prompt, image, state, *, palms_only, detection_context=None, species_context=None, verify=True):
     scope = read_prompt("palm_scope_v1.txt") if palms_only else "Include distinct banana plants and other visible trees."
     if state.detection is None:
         state.pending_stage = "crown detection"
         prompt = [read_prompt("detect_v5.txt"), knowledge("crowns"), scope]
+        if detection_context:
+            prompt.append(detection_context)
         state.detection = generate(image, "\n\n".join(prompt), Crowns, stage=state.pending_stage)
     crowns = {index: crown.to_tree() for index, crown in enumerate(state.detection.crowns, 1)}
     requested = {key: tree for key, tree in crowns.items() if not tree.uncertain_detection}
@@ -98,6 +100,8 @@ def run_v5(generate, read_prompt, image, state, *, palms_only):
     species_notes = [knowledge("palms")]
     if not palms_only:
         species_notes.append(knowledge("mixed"))
+    if species_context:
+        species_notes.append(species_context)
     if state.classification is None:
         state.pending_stage = "species classification"
         prompt = [read_prompt("classify_trees_v5.txt"), scope, *species_notes, json.dumps(payload)]
@@ -117,7 +121,7 @@ def run_v5(generate, read_prompt, image, state, *, palms_only):
         else:
             crowns[key] = tree.model_copy(update={"species": label.species})
     state.analysis = TreeDetectionsWithCrownCenters(trees=list(crowns.values()))
-    if review:
+    if review and verify:
         if state.verification is None:
             state.pending_stage = "ambiguous species verification"
             prompt = [read_prompt("verify_v5.txt"), scope, *species_notes, json.dumps(review)]

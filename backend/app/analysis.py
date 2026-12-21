@@ -44,7 +44,13 @@ class Run(BaseModel):
 
 
 class TreeRun(Run):
+    scan_mode: Literal["regional", "overview"] = "regional"
+    palms_only: bool = False
+    verify: bool = True
     retry_result_id: str | None = None
+
+    def tree_options(self):
+        return self.model_dump(include={"model", "scan_mode", "palms_only", "verify", "verification_model"})
 
 
 class CombinedRun(BaseModel):
@@ -57,7 +63,7 @@ def unlock_survey(db, job):
                           {"$unset": {"running_job": ""}, "$inc": {"revision": 1}, "$set": {"updated_at": now()}})
 
 
-def run_tree_job(app, job, specs, actor_id, combined=False):
+def run_tree_job(app, job, specs, data, actor_id, combined=False):
     db = app.state.db
     job_id, survey_id = job["_id"], job["survey_id"]
     started = now()
@@ -80,14 +86,16 @@ def run_tree_job(app, job, specs, actor_id, combined=False):
         capture_allowed(survey, actor)
         if survey.get("running_job") != job_id:
             raise PermissionError("Tree job no longer owns the survey.")
-        with app.state.tree.batch() as batch:
+        options = data.tree_options()
+        with app.state.tree.batch(**options) as batch:
             for (original,) in specs:
                 image = stored_image(survey, original["_id"])
                 if image["view"] != "top" or image["grid_id"] != original["grid_id"]:
                     raise ValueError("Tree job image changed after submission.")
                 telemetry = TreeTelemetry(stage)
                 result = {"_id": f"{job_id}-{image['_id']}", "survey_id": survey_id, "job_id": job_id, **context(job),
-                          "kind": "tree", "image_ids": [image["_id"]], "created_at": now()}
+                          "kind": "tree", "image_ids": [image["_id"]], "created_at": now(),
+                          "analysis_config": options}
                 has_annotation = False
                 error = None
                 try:
@@ -153,7 +161,7 @@ def run_tree_job(app, job, specs, actor_id, combined=False):
 
 def run_job(app, job, specs, data, actor_id, combined=False):
     if job["kind"] == "tree":
-        return run_tree_job(app, job, specs, actor_id, combined)
+        return run_tree_job(app, job, specs, data, actor_id, combined)
     db = app.state.db
     db.jobs.update_one({"_id": job["_id"]}, {"$set": {"status": "running", "fruit_started_at": now(), "fruit_stage": "Preparing fruit images"}})
     failed = 0
@@ -225,7 +233,7 @@ def run_job(app, job, specs, data, actor_id, combined=False):
     return status
 
 
-def run_combined_job(app, job, tree_specs, fruit_specs, data, actor_id):
+def run_combined_job(app, job, tree_specs, fruit_specs, tree_config, fruit_config, actor_id):
     db = app.state.db
     if not db.jobs.update_one({"_id": job["_id"], "status": "queued", "active": True},
                               {"$set": {"status": "running", "phase": "both", "started_at": now()}}).modified_count:
@@ -241,8 +249,8 @@ def run_combined_job(app, job, tree_specs, fruit_specs, data, actor_id):
             return outcome
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            tree = pool.submit(module, "tree", tree_specs, None)
-            fruit = pool.submit(module, "fruit", fruit_specs, data)
+            tree = pool.submit(module, "tree", tree_specs, tree_config)
+            fruit = pool.submit(module, "fruit", fruit_specs, fruit_config)
             tree_status, fruit_status = tree.result(), fruit.result()
         if tree_status == fruit_status and tree_status != "partial":
             status = tree_status
@@ -276,6 +284,17 @@ def plan_run(app, survey, data, kind):
                                      sort=[("created_at", -1)])
         if latest is None or latest["_id"] != data.retry_result_id or latest["analysis_status"] != "failed":
             raise HTTPException(409, "This image no longer has that failed tree-count attempt to retry.")
+        if latest.get("analysis_config"):
+            # Reuse the failed request's exact settings so its staged checkpoint remains valid.
+            data = data.model_copy(update=latest["analysis_config"])
+    if kind == "tree":
+        if not data.verify:
+            data = data.model_copy(update={"verification_model": None})
+        if isinstance(provider, GeminiTreeProvider):
+            try:
+                data = provider.resolve_config(data)
+            except AnalysisError as error:
+                raise HTTPException(422 if error.kind == "model" else 503, str(error)) from None
     if data.mode == "single" and len(images) != 1 or data.mode == "multiview" and len(images) < 2:
         raise HTTPException(422, "Choose the correct number of images for this analysis mode.")
     if data.mode == "multiview" and len({item.get("captured_on") for item in images}) > 1:
@@ -330,9 +349,9 @@ def analyze_both(data: CombinedRun, request: Request, user=Depends(user_required
     survey = get_survey(app.state.db, data.tree.survey_id, user)
     capture_allowed(survey, user)
     editable(survey)
-    tree, _ = plan_run(app, survey, data.tree.model_copy(update={"mode": "batch"}), "tree")
+    tree, tree_config = plan_run(app, survey, data.tree.model_copy(update={"mode": "batch"}), "tree")
     fruit, fruit_config = plan_run(app, survey, data.fruit, "fruit")
-    return queue_job(app, survey, "both", tree+fruit, run_combined_job, (tree, fruit, fruit_config), user["_id"])
+    return queue_job(app, survey, "both", tree+fruit, run_combined_job, (tree, fruit, tree_config, fruit_config), user["_id"])
 
 
 @router.get("/fruit/models")
@@ -365,6 +384,23 @@ def multiview(data: Run, request: Request, user=Depends(user_required)):
 @router.post("/tree-count/analyze", status_code=202)
 def tree(data: TreeRun, request: Request, user=Depends(user_required)):
     return submit(request, data.model_copy(update={"mode": "batch"}), user, "tree")
+
+
+@router.get("/tree-count/models")
+def tree_models(request: Request, check: bool = False, user=Depends(user_required)):
+    if check:
+        staff(user)
+    provider = request.app.state.tree
+    if not isinstance(provider, GeminiTreeProvider):
+        return {"default": None, "models": []}
+    if check and provider.configuration_error:
+        raise HTTPException(503, provider.configuration_error)
+    try:
+        return provider.models(check)
+    except AnalysisError as error:
+        raise HTTPException(503, str(error)) from None
+    except Exception:
+        raise HTTPException(502, "Gemini model access could not be checked.") from None
 
 
 @router.get("/tree-count/status")

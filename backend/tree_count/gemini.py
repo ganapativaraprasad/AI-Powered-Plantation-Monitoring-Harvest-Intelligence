@@ -68,10 +68,11 @@ def retry_after_seconds(response):
 
 
 class GeminiAnalyzer:
-    def __init__(self, model, api_key, *, on_retry=None):
+    def __init__(self, model, api_key, *, on_retry=None, verification_model=None):
         if not api_key:
             raise GeminiFailure("Gemini credentials are missing for tree counting.", stop_batch=True)
         self.model = model
+        self.verification_model = verification_model
         self.on_retry = on_retry
         self.requests = 0
         self.telemetry = None
@@ -155,10 +156,11 @@ class GeminiAnalyzer:
 
     def _generate_response(self, image_bytes, prompt, response_model, operation):
         target = types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg")
+        model = self.verification_model if operation == "ambiguous species verification" and self.verification_model else self.model
         response = self._request(
             operation,
             lambda: self.client.models.generate_content(
-                model=self.model,
+                model=model,
                 contents=[target, prompt],
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",

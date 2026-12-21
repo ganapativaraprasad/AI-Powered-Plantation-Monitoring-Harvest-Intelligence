@@ -14,6 +14,8 @@ import { AnalysisReportPanel, ReportSubmissionPanel, reportPath, reportTitles, S
 type ModelCatalog = {default: string | null; configured_default?: string; models: {id:string; name:string; available?: boolean | null}[]}
 type Config = {profile?: string; thinking?: string; model: string; mode: string; customization: string; verify: boolean; verification_model?: string; crop_mode: string; roi?: number[]; isolate_roi?: boolean; harvest_context?: Record<string,unknown>}
 const initialConfig: Config = {model:'',profile:'Standard',thinking:'low',mode:'batch',customization:'Research-Enhanced Gemini',verify:false,crop_mode:'Off'}
+type TreeConfig = {model:string; scan_mode:'regional'|'overview'; palms_only:boolean; verify:boolean; verification_model:string}
+const initialTreeConfig:TreeConfig={model:'',scan_mode:'regional',palms_only:false,verify:true,verification_model:''}
 const fileExports = (record: unknown, name: string) => {
   const href=URL.createObjectURL(new Blob([JSON.stringify(record,null,2)],{type:'application/json'}))
   const link=document.createElement('a');link.href=href;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(href),1000)
@@ -358,10 +360,17 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
   const confirm=useConfirm()
   const treeEnabled=s.analysis_mode!=='fruit', fruitEnabled=s.analysis_mode!=='tree'
   const {data: models,error:modelError}=useData<ModelCatalog>(fruitEnabled?'/fruit/models':'')
-  const {data: treeStatus}=useData<{provider: string; is_mock: boolean; error?: string}>(treeEnabled?'/tree-count/status':'')
+  const {data: treeModels,error:treeModelError}=useData<ModelCatalog>(treeEnabled&&!farmer?'/tree-count/models':'')
+  const {data: treeStatus,error:treeStatusError,reload:reloadTreeStatus}=useData<{provider: string; is_mock: boolean; error?: string}>(treeEnabled?'/tree-count/status':'')
   const treeUnavailable=treeStatus?.provider==='disabled'||Boolean(treeStatus?.error)
   const [date,setDate]=useState(s.survey_date)
   const [config,setConfig]=useState<Config>(initialConfig)
+  const [treeConfig,setTreeConfig]=useState<TreeConfig>(initialTreeConfig)
+  const [verifiedTreeModels,setVerifiedTreeModels]=useState<ModelCatalog>()
+  const [treeAvailability,setTreeAvailability]=useState('')
+  const [checkingTree,setCheckingTree]=useState(false)
+  const treeCatalog=verifiedTreeModels||treeModels
+  const treeChoices=treeCatalog?.models||[]
   const topPage=useLocalPage(s.images.filter(i=>i.view==='top'),s._id)
   const closePage=useLocalPage(s.images.filter(i=>i.view==='close'),s._id)
   const [selected,setSelected]=useState<string[]>([])
@@ -415,7 +424,9 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
     const mode=retry?'single':config.mode
     const path=view==='top'?'/tree-count/analyze':mode==='single'?'/fruit/analyze':mode==='multiview'?'/fruit/analyze-multiview':'/fruit/analyze-batch'
     const selection={survey_id:s._id,image_ids:ids}
-    return {path,payload:view==='top'?{...selection,retry_result_id:retry?attempted.get(retry)?._id:undefined}:{...config,model:config.model||undefined,...selection,mode}}
+    return {path,payload:view==='top'?{...treeConfig,...selection,model:treeConfig.model||verifiedTreeModels?.default||undefined,
+      verification_model:treeConfig.verify?treeConfig.verification_model||undefined:undefined,retry_result_id:retry?attempted.get(retry)?._id:undefined}:
+      {...config,model:config.model||undefined,...selection,mode}}
   }
   async function start(view:'top'|'close'|'both', retry?:string) {
     setBusy(true);setNotice('');setProblem('')
@@ -466,9 +477,41 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
     <div className="actions upload-actions">
       {treeEnabled&&fruitEnabled&&<button className="button" disabled={busy||locked||treeUnavailable||!s.images.some(row=>row.view==='top')||!s.images.some(row=>row.view==='close')}
         onClick={()=>void start('both')}>{t('Analyze both modules')}</button>}
-      {!farmer&&fruitEnabled&&<button className="button secondary" aria-expanded={showConfig} onClick={()=>setShowConfig(v=>!v)}>{showConfig?t('Hide'):t('Show')} {t("Gemini settings")}</button>}
+      {!farmer&&(treeEnabled||fruitEnabled)&&<button className="button secondary" aria-expanded={showConfig} onClick={()=>setShowConfig(v=>!v)}>{showConfig?t('Hide'):t('Show')} {t("Gemini settings")}</button>}
       {detail.results.length>0&&<Link className="button" to={'/surveys/'+s._id+'/results'}>{t("Continue to results")}</Link>}</div>
-    {fruitEnabled&&showConfig&&<Panel title={t("Gemini settings")}><div className="form two">
+    {treeEnabled&&showConfig&&<Panel title={fruitEnabled?t('Tree counting')+' · '+t('Gemini settings'):t('Gemini settings')}>
+      {treeStatusError||!treeStatus?<Pending error={treeStatusError} retry={reloadTreeStatus}/>:treeStatus.provider!=='gemini'||treeUnavailable?<p className="callout">{treeStatus.error||t(treeStatus.provider==='mock'?'Demo counts':'Tree counting is disabled on this server.')}</p>:
+      <div className="form two">
+        {treeModelError&&<p className="alert gemini-access-status">{treeModelError}</p>}
+        <label>{t("Model")}<select value={treeConfig.model} onChange={e=>setTreeConfig(c=>({...c,model:e.target.value}))}>
+          <option value="">{t('Automatic')} {treeCatalog?.default?' · '+treeCatalog.default:''}</option>
+          {treeChoices.map(m=><option value={m.id} key={m.id} disabled={m.available===false}>{m.name}{m.available===false?' (unavailable)':''}</option>)}
+        </select></label>
+        <button type="button" className="button secondary gemini-access-button" disabled={checkingTree} onClick={async()=>{
+          setCheckingTree(true);setTreeAvailability(t('Checking…'))
+          try {
+            const {data}=await api.get<ModelCatalog>('/tree-count/models?check=true',{timeout:readTimeout})
+            setVerifiedTreeModels(data)
+            const allowed=new Set(data.models.filter(model=>model.available).map(model=>model.id))
+            setTreeConfig(c=>({...c,model:allowed.has(c.model)?c.model:'',verification_model:allowed.has(c.verification_model)?c.verification_model:''}))
+            setTreeAvailability(data.default?allowed.size+t(' models listed for this project. Default: ')+data.default+'.':t('This project lists no supported tree-counting models.'))
+          }catch(err){setTreeAvailability(errorMessage(err))}finally{setCheckingTree(false)}
+        }}>{t('Check Gemini access')}</button>
+        {treeAvailability&&<p className="muted gemini-access-status" role="status">{treeAvailability}</p>}
+        <label>{t('Tree analysis depth')}<select value={treeConfig.scan_mode} onChange={e=>setTreeConfig(c=>({...c,scan_mode:e.target.value as TreeConfig['scan_mode']}))}>
+          <option value="regional">{t('Accuracy-focused - regional and dense foliage scan')}</option>
+          <option value="overview">{t('Balanced - faster whole-image scan')}</option>
+        </select></label>
+        <label>{t('Tree types')}<select value={treeConfig.palms_only?'palms':'all'} onChange={e=>setTreeConfig(c=>({...c,palms_only:e.target.value==='palms'}))}>
+          <option value="all">{t('All tree types')}</option><option value="palms">{t('Palm trees only')}</option>
+        </select></label>
+        <label className="check"><input type="checkbox" checked={treeConfig.verify} onChange={e=>setTreeConfig(c=>({...c,verify:e.target.checked}))}/> {t('Independent verification')} {t('Selected risks')}</label>
+        {treeConfig.verify&&<label>{t('Verification model')}<select value={treeConfig.verification_model} onChange={e=>setTreeConfig(c=>({...c,verification_model:e.target.value}))}>
+          <option value="">{t('Use primary model')}</option>{treeChoices.map(m=><option key={m.id} value={m.id} disabled={m.available===false}>{m.name}</option>)}
+        </select></label>}
+      </div>}
+    </Panel>}
+    {fruitEnabled&&showConfig&&<Panel title={treeEnabled?t('Fruit health')+' · '+t('Gemini settings'):t('Gemini settings')}><div className="form two">
       {modelError&&<p className="alert">{modelError}</p>}
       <label>{t("Model")}<select value={config.model} onChange={e=>setConfig(c=>({...c,model:e.target.value}))}>
         <option value="">{t('Automatic')} {catalog?.default?' · '+catalog.default:''}</option>

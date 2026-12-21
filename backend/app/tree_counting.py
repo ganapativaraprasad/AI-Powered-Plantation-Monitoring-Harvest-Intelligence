@@ -1,5 +1,6 @@
 """Tree counting providers and their survey result contract."""
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from typing import ContextManager, Literal, Protocol
 
 from pydantic import BaseModel, Field
@@ -22,6 +23,10 @@ class GeminiTreeResult(TreeResult):
     partial_tree_count: int
     uncertain_detection_count: int
     duplicate_tree_count: int
+    scan_regions: int = 1
+    tree_scope: str = "all"
+    verification_enabled: bool = True
+    verification_model: str | None = None
     trees: list[dict]
 
 
@@ -32,13 +37,13 @@ class TreeBatchProvider(Protocol):
 
 class TreeProvider(Protocol):
     name: str
-    def batch(self) -> ContextManager[TreeBatchProvider]: ...
+    def batch(self, **options) -> ContextManager[TreeBatchProvider]: ...
 
 
 class MockTreeProvider:
     name = "mock"
 
-    def batch(self):
+    def batch(self, **options):
         return nullcontext(self)
 
     def committed(self):
@@ -56,19 +61,42 @@ class GeminiTreeProvider:
 
     def __init__(self, api_key: str):
         from backend.tree_count.batch import ScanCheckpoints
+        from .engine import FruitEngine
 
         self._api_key = api_key
         self._checkpoints = ScanCheckpoints()
+        # Model discovery must use the tree provider credential, including separate tree projects.
+        self._model_catalog = FruitEngine()
 
     @property
     def configuration_error(self):
         return self.missing_key_message if self._api_key in {"", "your_api_key_here"} else None
 
+    def models(self, check=False):
+        from backend.tree_count.gemini import DEFAULT_MODEL
+
+        settings = replace(self._model_catalog.settings(), api_key=self._api_key, model=DEFAULT_MODEL)
+        return self._model_catalog.models(check, settings=settings)
+
+    def resolve_config(self, config):
+        from .engine import AnalysisError
+
+        if not config.model and not config.verification_model:
+            return config
+        catalog = self.models(check=True)
+        available = {item["id"] for item in catalog["models"] if item["available"]}
+        model = config.model or catalog["default"]
+        if model not in available:
+            raise AnalysisError("The selected Gemini model is unavailable for this key. Choose a model listed for this project.", "model")
+        if config.verify and config.verification_model and config.verification_model not in available:
+            raise AnalysisError("The verification model is unavailable for this key. Choose another model or use the primary model.", "model")
+        return config.model_copy(update={"model": model})
+
     @contextmanager
-    def batch(self):
+    def batch(self, **options):
         from backend.tree_count.batch import TreeBatch
 
-        batch = TreeBatch(self._api_key, self._checkpoints)
+        batch = TreeBatch(self._api_key, self._checkpoints, **options)
         try:
             yield GeminiBatchAdapter(batch)
         finally:
@@ -101,6 +129,10 @@ class GeminiBatchAdapter:
             partial_tree_count=counts["partial"],
             uncertain_detection_count=counts["uncertain_detection"],
             duplicate_tree_count=prediction["duplicates_removed"]["trees"],
+            scan_regions=prediction["scan_regions"],
+            tree_scope=prediction["tree_scope"],
+            verification_enabled=self._batch.verification_enabled,
+            verification_model=self._batch.verification_model,
             trees=prediction["trees"],
             annotation_jpeg=annotation,
             is_mock=False,
