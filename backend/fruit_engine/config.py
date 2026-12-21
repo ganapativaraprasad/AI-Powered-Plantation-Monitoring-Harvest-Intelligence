@@ -104,6 +104,7 @@ class AnalysisOptions:
     split_bunches: bool = True
     auto_references: bool = True
     isolate_roi: bool = False
+    fallback_model: str | None = None
 
     @property
     def thinking_parameter(self) -> str | None:

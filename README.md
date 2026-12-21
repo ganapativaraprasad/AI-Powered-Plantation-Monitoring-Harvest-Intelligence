@@ -41,7 +41,7 @@ Once MongoDB is running, create the demo accounts and sample surveys from the re
 .\.venv\Scripts\python.exe -m backend.app.seed
 ```
 
-This loads three assigned areas, four sample surveys, three fictional farmers, four mapped demo farms, and demo fruit and tree-count results. Rerunning the seed resets the demo passwords and signs out the demo accounts. Add `--custom-passwords` to choose separate Supervisor and Manager demo passwords. Use `--farmer-logins` to set up just the demo farmers, farms, and farmer logins.
+This loads three assigned areas, four sample surveys, three fictional farmers, four mapped demo farms, and demo fruit and tree-count results. Rerunning the seed resets the demo passwords and signs out the demo accounts. To start with only the current seed, run the seed command with `--fresh-demo`, then set `MONGODB_DATABASE` in `backend/.env` to the new database name printed by the command. Restart FastAPI. Your prior database remains available. Add `--custom-passwords` to choose separate Supervisor and Manager demo passwords. Use `--farmer-logins` to set up just the demo farmers, farms, and farmer logins.
 
 ## Start the servers
 

@@ -1,4 +1,5 @@
 """Transport adapter. All Gemini prompts, models, and validation live in fruit_engine."""
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from threading import Event, Lock
@@ -33,8 +34,13 @@ class FruitEngine:
             cached = self._model_access
             if cached and cached[0] == fingerprint and cached[1] > monotonic():
                 return cached[2]
-            listed = generation_models(settings)
-            self._model_access = (fingerprint, monotonic() + 120, listed)
+            try:
+                listed = generation_models(settings)
+            except AnalysisError as error:
+                if error.kind == "transient" and cached and cached[0] == fingerprint:
+                    return cached[2]
+                raise
+            self._model_access = (fingerprint, monotonic() + 600, listed)
             return listed
 
     def models(self, check=False):
@@ -49,6 +55,7 @@ class FruitEngine:
         ]}
 
     def resolve_config(self, config):
+        settings = self.settings()
         catalog = self.models(check=True)
         available = {item["id"] for item in catalog["models"] if item["available"]}
         model = config.model or catalog["default"]
@@ -56,24 +63,33 @@ class FruitEngine:
             raise AnalysisError("This Gemini project lists no supported fruit-analysis models.", "model")
         if model not in available:
             raise AnalysisError("The selected Gemini model is unavailable for this key. Choose a model listed for this project.", "model")
-        if config.verify and config.verification_model and config.verification_model not in available:
+        if config.verification_model and config.verification_model not in available:
             raise AnalysisError("The verification model is unavailable for this key. Choose another model or use the primary model.", "model")
-        return config.model_copy(update={"model": model})
+        # The model list is account-specific. Prefer a lightweight alternative
+        # for the interactive profile, then the configured fallback.
+        alternatives = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
+                        settings.fallback_model, "gemini-3.6-flash")
+        fallback = next((item for item in alternatives if item != model and item in available), None)
+        return config.model_copy(update={"model": model, "fallback_model": fallback})
 
     def validate(self, content, name):
         return validate_upload(content, name, self.settings())
 
-    def analyze(self, images, config, capture_date):
+    def analyze(self, images, config, capture_date, progress=None):
         settings = self.settings()
         options = AnalysisOptions(config.model or settings.model, config.profile, config.thinking, config.media,
                                   crop_mode=config.crop_mode, roi=config.roi, verify=config.verify,
-                                  customization=config.customization, verification_model=config.verification_model, isolate_roi=config.isolate_roi)
+                                  customization=config.customization, verification_model=config.verification_model, isolate_roi=config.isolate_roi,
+                                  auto_references=config.profile != "Standard" or config.customization == FEW_SHOT,
+                                  fallback_model=config.fallback_model if config.profile == "Standard" else None)
         context = HarvestContext.model_validate(config.harvest_context or {})
         if not context.capture_date and capture_date:
             context = context.model_copy(update={"capture_date": capture_date})
-        catalog = tuple(reference_catalog(settings)) if options.customization != STANDARD else ()
+        if options.profile == "Standard":
+            settings = replace(settings, retries=0, max_side=min(settings.max_side, 2048))
+        catalog = tuple(reference_catalog(settings)) if options.customization != STANDARD and options.auto_references else ()
         task = Task(Target(tuple(images)), options, harvest_context=context,
-                    analysis_mode=config.mode, reference_catalog=catalog)
+                    analysis_mode=config.mode, reference_catalog=catalog, progress=progress)
         return analyze(task, settings, Event()).as_record()
 
 

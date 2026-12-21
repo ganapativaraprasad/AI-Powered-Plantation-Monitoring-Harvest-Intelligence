@@ -18,12 +18,15 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--limit', type=int, choices=range(1, 11), default=5)
     parser.add_argument('--model')
+    parser.add_argument('--profile', choices=['Standard','Accuracy-focused','Deep Analysis'], default='Accuracy-focused')
+    parser.add_argument('--thinking', choices=['low','medium','high'], default='high')
+    parser.add_argument('--verify', action='store_true')
     parser.add_argument('--split', choices=['validation', 'test'], default='validation')
     parser.add_argument('--field', choices=['outdoor_classification', 'research_classification', 'ordinal_classification'], default='outdoor_classification')
     args = parser.parse_args()
     settings = replace(Settings.load(), retries=0)
-    options = AnalysisOptions(args.model or settings.model, 'Accuracy-focused', 'high', 'high',
-                              customization=GROUNDED, verify=False, split_bunches=False)
+    options = AnalysisOptions(args.model or settings.model, args.profile, args.thinking, 'high',
+                              customization=GROUNDED, verify=args.verify, split_bunches=False)
     with args.manifest.open(encoding='utf-8-sig') as source:
         rows = list(csv.DictReader(source))
     samples = [r for r in rows if r['verified'].lower() == 'true' and r['split'] == args.split]
@@ -39,7 +42,7 @@ def main():
                              settings, Event())
             report = result.assessment
             entry = dict(digest=image.digest, label=row['label'], model=options.model,
-                         prompt=result.prompt_version, error=result.error_kind, seconds=result.seconds,
+                         prompt=result.prompt_version, profile=args.profile, thinking=args.thinking, calls=len(result.requests), error=result.error_kind, seconds=result.seconds,
                          prediction=getattr(report, args.field) if report else None,
                          identity=report.fruit_identification if report else None,
                          subject=report.subject_type if report else None,

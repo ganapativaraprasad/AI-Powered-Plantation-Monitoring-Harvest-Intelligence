@@ -6,7 +6,7 @@ import { ArrowRight, LocateFixed, MapPin, Search, Upload } from 'lucide-react'
 import { api, errorMessage, readTimeout, type User } from './api'
 import { t } from './language'
 import { Badge, Empty, Header, Panel, Pending, useData } from './shared'
-import { Facts, fmt, type Farm, type Page } from './farmers/tables'
+import { Facts, fmt, Pager, useLocalPage, type Farm, type Page } from './farmers/tables'
 import PlaceSearch, { type MapPlace } from './PlaceSearch'
 import './survey-areas.css'
 
@@ -226,6 +226,8 @@ export default function SurveyAreas({user}:{user:User}) {
   const selected=selection?.kind==='land'?filtered.find(r=>r._id===selection.id):undefined
   const region=selection?.kind==='region'?filtered.filter(r=>selection.ids.includes(r._id)):[]
   const mapped=filtered.filter(r=>position(r)).length
+  const landPage=useLocalPage(filtered,JSON.stringify([query,farmer,district,status]))
+  const regionPage=useLocalPage(region,selection?.kind==='region'?selection.name:'')
   return <>
     <Header title="Survey Areas" intro="Explore registered farms by location and farmer."/>
     <section className="land-explorer">
@@ -239,17 +241,18 @@ export default function SurveyAreas({user}:{user:User}) {
       {!data||error?<Pending error={error} retry={reload}/>:<>
         <div className="land-layout"><LandMap lands={filtered} selection={selection} onSelect={setSelection} language={document.documentElement.lang}/>
           <aside className="land-list"><h2>{t('Registered lands')} <span>{filtered.length}</span></h2>
-            <div className="land-list-scroll">{filtered.map(r=><button key={r._id} aria-pressed={selected?._id===r._id} onClick={()=>setSelection({kind:'land',id:r._id})}>
+            <div className="land-list-scroll">{landPage.items.map(r=><button key={r._id} aria-pressed={selected?._id===r._id} onClick={()=>setSelection({kind:'land',id:r._id})}>
               <i style={{background:position(r)?ownerColor(r.farmer_id):'#94a3b8'}}/><span><strong>{r.name}</strong><small>{r.farmer_name} · {r.village}</small>
               {(!position(r)||r.boundary_source==='demo')&&<small>{t(coverage(r))}</small>}</span></button>)}
               {!filtered.length&&<p>{t('No matching records.')}</p>}</div>
+            {landPage.pager.total>10&&<Pager {...landPage.pager} sizes={false}/>}
           </aside></div>
         <div className="land-caption"><MapPin size={15}/> <span>{mapped} / {filtered.length} {t('lands mapped')}</span>
           {filtered.some(r=>r.boundary_source==='demo')&&<span> · {t('Includes illustrative demo boundaries')}</span>}</div>
       </>}
     </section>
     {selected?<LandDetails key={selected._id} land={selected} user={user} reload={reload}/>:region.length&&selection?.kind==='region'?
-      <Panel title={selection.name} sub={t('Select a farm to see land details.')}><div className="land-region-list">{region.map(r=><button className="button secondary" key={r._id} onClick={()=>setSelection({kind:'land',id:r._id})}>{r.farmer_name} · {r.name}</button>)}</div></Panel>:
+      <Panel title={selection.name} sub={t('Select a farm to see land details.')}><div className="land-region-list">{regionPage.items.map(r=><button className="button secondary" key={r._id} onClick={()=>setSelection({kind:'land',id:r._id})}>{r.farmer_name} · {r.name}</button>)}</div>{regionPage.pager.total>10&&<Pager {...regionPage.pager}/>}</Panel>:
       <Panel title="Land details"><p>{t('Select a region or farm on the map, or choose a farm from the list.')}</p></Panel>}
   </>
 }

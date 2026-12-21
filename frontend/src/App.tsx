@@ -9,6 +9,7 @@ import { AnalysisReports, reportPath, reportTitles } from './AnalysisReports'
 import { Empty, Header, Panel, Pending, label, prettyDate, useData } from './shared'
 import type { Notice } from './types'
 import { ScreenPopover } from './popups'
+import { Pager, type Page } from './farmers/tables'
 
 const SurveyAreas = lazy(() => import('./SurveyAreas'))
 const registry = () => import('./farmers/Directory')
@@ -47,7 +48,8 @@ function SignIn({signed}: {signed:(u:User)=>void}){
 }
 
 function Notifications(){
-  const {data,error,reload}=useData<Notice[]>('/notifications')
+  const [offset,setOffset]=useState(0),[limit,setLimit]=useState(10)
+  const {data,error,reload}=useData<Page<Notice>>('/notifications/page?offset='+offset+'&limit='+limit)
   const [updating,setUpdating]=useState('')
   const [updateError,setUpdateError]=useState('')
   async function markRead(notice: Notice) {
@@ -60,8 +62,8 @@ function Notifications(){
     <Header title={t("Notifications")} intro={t("Follow survey submissions and harvest decisions.")}/>
     <Panel title={t("Survey Updates")}>
       {updateError&&<p className="alert" role="alert">{updateError}</p>}
-      {error||!data?<Pending error={error} retry={reload}/>:data.length?<div className="work-list">
-        {data.map(notice=><div className="notice-row" key={notice._id}>
+      {error||!data?<Pending error={error} retry={reload}/>:data.items.length?<div className="work-list">
+        {data.items.map(notice=><div className="notice-row" key={notice._id}>
           <span className="work-icon"><Bell size={17}/></span>
           <div><Link to={notice.report_kind
             ?reportPath(notice.survey_id,notice.report_kind,notice.report_kind==='harvest'&&notice.status==='submitted')
@@ -71,6 +73,7 @@ function Notifications(){
           {!notice.read&&<button className="text-button" disabled={Boolean(updating)} onClick={()=>void markRead(notice)}>{t("Mark read")}</button>}
         </div>)}
       </div>:<Empty>{t("No notifications yet.")}</Empty>}
+      {data&&data.total>10&&<Pager total={data.total} offset={offset} limit={limit} change={(start,size)=>{setOffset(start);setLimit(size)}}/>}
     </Panel>
   </>
 }
@@ -88,7 +91,7 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
   const notices=useData<Notice[]>('/notifications',20000)
   const nav=farmer?[
     ['Overview','అవలోకనం','/',LayoutGrid],['My Farms','నా తోటలు','/my-farms',MapPin],['My Surveys','నా సర్వేలు','/my-surveys',ClipboardList],
-    ['My Harvests','నా కోతలు','/my-harvests',Sprout],['Notifications','సూచనలు','/notifications',Bell],['My Profile','నా ప్రొఫైల్','/my-profile',UserRound],
+    ['My Harvests','నా కోతలు','/my-harvests',Sprout],['My Profile','నా ప్రొఫైల్','/my-profile',UserRound],
   ] as const:manager?[
     ['Overview','అవలోకనం','/',LayoutGrid],['Farmers','రైతులు','/farmers',UserRound],['Supervisors & Areas','పర్యవేక్షకులు, ప్రాంతాలు','/areas',MapPin],
     ['Survey Reviews','సర్వే సమీక్షలు','/reviews',ClipboardList],['Harvest Decisions','కోత నిర్ణయాలు','/decisions',ClipboardCheck],
