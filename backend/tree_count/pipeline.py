@@ -19,6 +19,7 @@ from .v5 import V5Progress
 
 
 COUNT_FIELDS = ("total", *(species.value for species in Species), "partial", "uncertain_detection")
+ANNOTATION_STYLE_VERSION = 2
 TREE_COLOURS = {
     # OpenCV uses BGR. Use saturated colors with a dark outline over foliage.
     Species.OIL_PALM: (20, 235, 255),
@@ -111,8 +112,9 @@ def draw_detection(canvas, record, colour, label):
     if label_width > right - left and label_width:
         scale = max(.45, scale * (right - left) / label_width)
     thickness = max(2, round(short_side / 500))
-    cv2.rectangle(canvas, (left, top), (right, bottom), (0, 0, 0), thickness + 3, cv2.LINE_AA)
-    cv2.rectangle(canvas, (left, top), (right, bottom), colour, thickness, cv2.LINE_AA)
+    box_thickness = max(3, round(short_side / 350))
+    cv2.rectangle(canvas, (left, top), (right, bottom), (0, 0, 0), box_thickness + 4, cv2.LINE_AA)
+    cv2.rectangle(canvas, (left, top), (right, bottom), (255, 255, 255), box_thickness, cv2.LINE_AA)
     center = record.get("crown_center_2d")
     if center is not None:
         y, x = center
