@@ -5,9 +5,10 @@ from time import perf_counter
 
 
 class TreeTelemetry:
-    def __init__(self, on_stage, on_retry=None):
+    def __init__(self, on_stage, on_retry=None, check_cancelled=None):
         self.on_stage = on_stage
         self.on_retry = on_retry or (lambda *_: None)
+        self.check_cancelled = check_cancelled or (lambda: None)
         self.region = None
         self.started = perf_counter()
         self.durations = {}

@@ -247,6 +247,45 @@ class V5Tests(unittest.TestCase):
         self.assertEqual(backoff.call_args_list, [call(10), call(20), call(40)])
         self.assertEqual(generate.call_count, 4)
 
+    def test_interactive_overload_switches_models_and_preserves_stages(self):
+        image = io.BytesIO()
+        Image.new("RGB", (256, 256), "green").save(image, format="JPEG")
+        content = image.getvalue()
+        metadata = {"_id": "image", "name": "sample.jpg", "digest": sha256(content).hexdigest()}
+        primary, backup = "primary", "backup"
+        with patch("backend.tree_count.gemini.genai.Client") as client, patch("backend.tree_count.gemini.sleep") as backoff:
+            batch = TreeBatch("fixture", ScanCheckpoints(), model=primary, scan_mode="overview",
+                              interactive=True, fallback_model=backup)
+            self.addCleanup(batch.close)
+            generate = client.return_value.models.generate_content
+            generate.side_effect = [
+                errors.ServerError(503, {"message": "busy"}),
+                response(crowns=[crown([100, 100, 500, 500], [210, 210])]),
+                response(labels=[label(1, "coconut")]),
+            ]
+            stages = []
+            prediction, annotation = batch.predict("survey", metadata, content,
+                                                   telemetry=TreeTelemetry(stages.append))
+            self.assertEqual([attempt.kwargs["model"] for attempt in generate.call_args_list],
+                             [primary, backup, backup])
+            self.assertEqual(stages, ["image preprocessing", "crown detection", "species classification",
+                                      "preparing results"])
+            self.assertEqual(backoff.call_args_list, [call(0)])
+            self.assertEqual(prediction["serving_models"], [backup])
+            self.assertEqual(prediction["counts"]["coconut"], 1)
+            self.assertTrue(annotation)
+
+    def test_interactive_overload_stops_quickly_if_both_models_are_busy(self):
+        with patch("backend.tree_count.gemini.genai.Client") as client, patch("backend.tree_count.gemini.sleep") as backoff:
+            counter = TreeCounter(api_key="fixture", interactive=True, fallback_model="backup")
+            self.addCleanup(counter.close)
+            generate = client.return_value.models.generate_content
+            generate.side_effect = [errors.ServerError(503, {"message": "busy"}) for _ in range(3)]
+            with self.assertRaisesRegex(GeminiFailure, "HTTP 503.*3 attempts"):
+                counter.analyze(b"fixture")
+            self.assertEqual(generate.call_count, 3)
+            self.assertEqual(backoff.call_args_list, [call(0), call(2)])
+
     def test_jpeg_optimization_preserves_bytes_and_source(self):
         for size in ((400, 300), (2048, 200), (2049, 1025)):
             for max_side in (None, 2048):
