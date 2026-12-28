@@ -46,7 +46,7 @@ class Run(BaseModel):
 
 class TreeRun(Run):
     provider: Literal["gemini", "local"] | None = None
-    scan_mode: Literal["regional", "overview"] = "regional"
+    scan_mode: Literal["regional", "overview"] = "overview"
     palms_only: bool = False
     verify: bool = True
     retry_result_id: str | None = None
@@ -83,10 +83,27 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
         return
 
     def stage(label):
-        db.jobs.update_one({"_id": job_id}, {"$set": {"tree_stage": label}})
+        fraction = {
+            "image preprocessing": .03, "local palm detection": .10, "image analysis": .10,
+            "crown detection": .10, "species classification": .50,
+            "ambiguous species verification": .80, "preparing results": .95,
+        }[label]
+        if telemetry.region and label in {"crown detection", "species classification", "ambiguous species verification"}:
+            index, total, recovery = telemetry.region
+            fraction = (.75 if recovery else .05) + (.19 if recovery else .70) * (index + fraction) / total
+        db.jobs.update_one({"_id": job_id}, {
+            "$set": {"tree_stage": label, "tree_retry": None},
+            "$max": {"tree_fraction": fraction},
+        })
+
+    def retry(delay, attempt, attempts):
+        db.jobs.update_one({"_id": job_id}, {"$set": {
+            "tree_retry": {"delay": delay, "attempt": attempt, "attempts": attempts},
+        }})
 
     failed = 0
     batch_error = None
+    partial = 0
     status = "interrupted"
     worker_started = perf_counter()
     try:
@@ -106,7 +123,7 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
                 image = stored_image(survey, original["_id"])
                 if image["view"] != "top" or image["grid_id"] != original["grid_id"]:
                     raise ValueError("Tree job image changed after submission.")
-                telemetry = TreeTelemetry(stage)
+                telemetry = TreeTelemetry(stage, retry)
                 result = {"_id": f"{job_id}-{image['_id']}", "survey_id": survey_id, "job_id": job_id, **context(job),
                           "kind": "tree", "tree_provider": provider.name, "image_ids": [image["_id"]],
                           "created_at": now(), "analysis_config": options}
@@ -130,6 +147,10 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
                         has_annotation = True
                         tree.annotated_image_url = f"/api/v1/tree-count/results/{result['_id']}/annotation"
                     result["record"] = tree.model_dump()
+                    if tree.analysis_status == "partial":
+                        # The survey pipeline only returns partial results for quota failures.
+                        error = result["record"]["overview_review"]["error"]
+                        batch_error = GeminiFailure(error, stop_batch=True)
                     result["source"] = "mock" if tree.is_mock else "provider"
                 except (GeminiFailure, LocalTreeFailure) as failure:
                     error = str(failure)
@@ -137,10 +158,11 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
                         batch_error = failure
                 except Exception:
                     error = "This image could not be processed. Check the inputs and retry."
-                if error and has_annotation:
+                provisional = bool(result.get("record", {}).get("overview_review"))
+                if error and has_annotation and not provisional:
                     app.state.bucket.delete(result["_id"])
                     has_annotation = False
-                result.update(analysis_status="failed" if error else "completed", error=error)
+                result.update(analysis_status="partial" if provisional else "failed" if error else "completed", error=error)
                 result["performance"] = telemetry.snapshot()
                 try:
                     with telemetry.time("mongodb_result_insert"):
@@ -152,10 +174,13 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
                 if not error:
                     batch.committed()
                 db.results.update_one({"_id": result["_id"]}, {"$set": {"performance": telemetry.snapshot()}})
-                failed += int(bool(error))
-                db.jobs.update_one({"_id": job_id}, {"$inc": {"done": 1, "failed": int(bool(error))},
-                                                    "$set": {"tree_stage": result["analysis_status"]}})
-        status = "partial" if 0 < failed < len(specs) else "failed" if failed else "completed"
+                partial += int(provisional)
+                failed += int(bool(error) and not provisional)
+                db.jobs.update_one({"_id": job_id}, {
+                    "$inc": {"done": 1, "failed": int(bool(error) and not provisional)},
+                    "$set": {"tree_stage": result["analysis_status"], "tree_fraction": 0, "tree_retry": None},
+                })
+        status = "partial" if partial or 0 < failed < len(specs) else "failed" if failed else "completed"
     finally:
         if not combined:
             try:
@@ -290,8 +315,8 @@ def plan_run(app, survey, data, kind):
             raise HTTPException(422, "A tree-count retry requires exactly one image.")
         latest = db.results.find_one({"survey_id": data.survey_id, "kind": "tree", "image_ids": images[0]["_id"]},
                                      sort=[("created_at", -1)])
-        if latest is None or latest["_id"] != data.retry_result_id or latest["analysis_status"] != "failed":
-            raise HTTPException(409, "This image no longer has that failed tree-count attempt to retry.")
+        if latest is None or latest["_id"] != data.retry_result_id or latest["analysis_status"] not in {"failed", "partial"}:
+            raise HTTPException(409, "This image no longer has that incomplete tree-count attempt to retry.")
         previous_provider = latest.get("tree_provider")
         if data.provider is None and previous_provider in {"gemini", "local"}:
             data = data.model_copy(update={"provider": previous_provider})

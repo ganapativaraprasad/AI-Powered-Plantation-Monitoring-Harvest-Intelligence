@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 class TreeResult(BaseModel):
     survey_id: str
     image_id: str
-    analysis_status: Literal["completed"] = "completed"
+    analysis_status: Literal["completed", "partial"] = "completed"
     total_tree_count: int = Field(ge=0)
     tree_counts_by_type: dict[str, int] = Field(default_factory=dict)
     annotated_image_url: str | None = None
@@ -20,6 +20,7 @@ class TreeResult(BaseModel):
 
 class GeminiTreeResult(TreeResult):
     prompt_version: str
+    overview_review: dict[str, str] | None = None
     partial_tree_count: int
     uncertain_detection_count: int
     duplicate_tree_count: int
@@ -124,6 +125,8 @@ class GeminiBatchAdapter:
         return GeminiTreeResult(
             survey_id=survey_id,
             image_id=image["_id"],
+            analysis_status="partial" if prediction["status"] == "partial" else "completed",
+            overview_review=prediction.get("overview_review"),
             total_tree_count=counts["total"],
             tree_counts_by_type={species.value: counts[species.value] for species in Species},
             model_version=prediction["model"],
