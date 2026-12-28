@@ -20,6 +20,7 @@ class TreeResult(BaseModel):
 
 class GeminiTreeResult(TreeResult):
     prompt_version: str
+    serving_models: list[str] = Field(default_factory=list)
     overview_review: dict[str, str] | None = None
     partial_tree_count: int
     uncertain_detection_count: int
@@ -99,7 +100,8 @@ class GeminiTreeProvider:
     def batch(self, **options):
         from backend.tree_count.batch import TreeBatch
 
-        batch = TreeBatch(self._api_key, self._checkpoints, **options)
+        fallback = self._model_catalog.settings().fallback_model
+        batch = TreeBatch(self._api_key, self._checkpoints, interactive=True, fallback_model=fallback, **options)
         try:
             yield GeminiBatchAdapter(batch)
         finally:
@@ -122,6 +124,7 @@ class GeminiBatchAdapter:
 
         prediction, annotation = self._batch.predict(survey_id, image, content, **kwargs)
         counts = prediction["counts"]
+        serving_models = prediction["serving_models"]
         return GeminiTreeResult(
             survey_id=survey_id,
             image_id=image["_id"],
@@ -129,7 +132,8 @@ class GeminiBatchAdapter:
             overview_review=prediction.get("overview_review"),
             total_tree_count=counts["total"],
             tree_counts_by_type={species.value: counts[species.value] for species in Species},
-            model_version=prediction["model"],
+            model_version=serving_models[0] if len(serving_models) == 1 else prediction["model"],
+            serving_models=serving_models,
             prompt_version=prediction["prompt_version"],
             partial_tree_count=counts["partial"],
             uncertain_detection_count=counts["uncertain_detection"],

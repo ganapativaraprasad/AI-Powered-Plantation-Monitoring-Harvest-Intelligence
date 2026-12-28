@@ -18,10 +18,11 @@ class TreeCounter(GeminiAnalyzer):
 
     def __init__(self, *, api_key, model=DEFAULT_MODEL,
                  palms_only=False, prompt_version=DEFAULT_PROMPT_VERSION, on_retry=None,
-                 verify=True, verification_model=None):
+                 verify=True, verification_model=None, interactive=False, fallback_model=None):
         if prompt_version not in PROMPT_VERSIONS:
             raise ValueError(f"Unknown tree prompt version: {prompt_version}")
-        super().__init__(model, api_key, on_retry=on_retry, verification_model=verification_model if verify else None)
+        super().__init__(model, api_key, on_retry=on_retry, verification_model=verification_model if verify else None,
+                         interactive=interactive, fallback_model=fallback_model)
         self.verify = verify
         self.palms_only = palms_only
         self.active_version = prompt_version
@@ -44,7 +45,11 @@ class TreeCounter(GeminiAnalyzer):
     def predict(self, source: Path | BinaryIO, name: str, *, scan: ImageScan | None = None,
                 telemetry=None, annotate_partial=True):
         """Use a fresh scan per image and configuration. Reuse it to resume a failed stage or region."""
+        if scan is None:
+            scan = ImageScan()
         self.telemetry = telemetry
+        self.active_model = self.model
+        self.serving_models = scan.serving_models
         try:
             return analyze_image(source, name, self, 0.7, palms_only=self.palms_only, scan=scan,
                                  telemetry=telemetry, annotate_partial=annotate_partial)

@@ -47,13 +47,14 @@ class ScanCheckpoints:
 
 class TreeBatch:
     def __init__(self, api_key, checkpoints, *, model=None, scan_mode="regional", palms_only=False,
-                 verify=True, verification_model=None):
+                 verify=True, verification_model=None, interactive=False, fallback_model=None):
         self._key = api_key
         self._checkpoints = checkpoints
         self.verification_enabled = verify
         self.verification_model = verification_model if verify else None
         self._options = {"model": model or DEFAULT_MODEL, "prompt_version": "v6" if scan_mode == "regional" else "v5",
-                         "palms_only": palms_only, "verify": verify, "verification_model": self.verification_model}
+                         "palms_only": palms_only, "verify": verify, "verification_model": self.verification_model,
+                         "interactive": interactive, "fallback_model": fallback_model}
         self._counter = None
         self._last_key = None
 
@@ -76,7 +77,8 @@ class TreeBatch:
         # This store belongs to one configured provider and its credential. Tree
         # Retry checkpoints must also match the selected analysis and verification settings.
         key = (survey_id, actor_id, image["_id"], image.get("grid_id"), digest,
-               counter.model, counter.active_version, counter.palms_only, counter.verify, counter.verification_model)
+               counter.model, counter.active_version, counter.palms_only, counter.verify, counter.verification_model,
+               counter.fallback_model)
         deadline, scan = self._checkpoints.take(key) if actor_id is not None else (None, ImageScan())
         if telemetry is not None:
             telemetry.resumed_stages.extend(name for name, attribute in (

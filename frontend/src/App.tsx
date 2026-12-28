@@ -1,6 +1,6 @@
 import { t, setLanguage, isTelugu } from './language'
 import { lazy, Suspense, useEffect, useLayoutEffect, useState, type FormEvent } from 'react'
-import { ArrowRight, BarChart3, Bell, ChevronDown, CircleHelp, ClipboardCheck, ClipboardList, FileText, LayoutGrid, Leaf, LogOut, MapPin, Menu, Search, Send, Sprout, Upload, UserRound, X } from 'lucide-react'
+import { ArrowRight, BarChart3, Bell, ChevronDown, CircleHelp, ClipboardCheck, ClipboardList, Eye, EyeOff, FileText, LayoutGrid, Leaf, LogOut, MapPin, Menu, Search, Send, Sprout, Upload, UserRound, X } from 'lucide-react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, login, logout, refreshSession, errorMessage, type User } from './api'
 import { Areas, Dashboard, SurveyList } from './Dashboard'
@@ -30,6 +30,7 @@ const Harvests = lazy(() => import('./farmers/Harvests').then(module => ({defaul
 function Brand(){return <div className="brand"><span className="brand-icon"><Leaf size={25}/></span><strong>{t("Plantation Intelligence")}</strong></div>}
 
 function SignIn({signed}: {signed:(u:User)=>void}){
+  const [showPassword,setShowPassword]=useState(false)
   const [te,switchLogin]=useState(isTelugu)
   const [pending,setPending]=useState(false)
   const [error,setError]=useState('')
@@ -43,7 +44,16 @@ function SignIn({signed}: {signed:(u:User)=>void}){
   return <main className="login-page"><div className="login-card"><div className="login-head"><Brand/><button type="button" className="button secondary" onClick={()=>{setLanguage(!te);switchLogin(!te)}}>{te?"English":"తెలుగు"}</button></div><h1>{t("Sign in")}</h1><p>{t("Open your plantation workspace.")}</p>
     <form className="form" onSubmit={submit}>
       <label>{t("Username, email or Farmer ID")}<input name="email" type="text" required autoComplete="username" autoCapitalize="none" spellCheck={false}/></label>
-      <label>{t("Password")}<input name="password" type="password" required autoComplete="current-password"/></label>
+      <div className="login-password">
+        <label htmlFor="login-password">{t("Password")}</label>
+        <div className="login-password-field">
+          <input id="login-password" name="password" type={showPassword?'text':'password'} required autoComplete="current-password"/>
+          <button type="button" className="icon-button" aria-label={t(showPassword?'Hide password':'Show password')}
+            aria-controls="login-password" onClick={()=>setShowPassword(value=>!value)}>
+            {showPassword?<EyeOff size={18} aria-hidden="true"/>:<Eye size={18} aria-hidden="true"/>}
+          </button>
+        </div>
+      </div>
       {error&&<p className="alert" role="alert">{error}</p>}
       <button className="button" disabled={pending}>{pending?t('Signing in…'):t('Continue')} <ArrowRight size={17}/></button>
     </form></div><div className="login-side"><div className="login-emblem"><Sprout size={60}/></div><h2>{t("Field surveys.")}<br/>{t("Harvest decisions.")}</h2><p>{t("Review plantation evidence and coordinate harvest work from one place.")}</p></div></main>

@@ -678,6 +678,11 @@ pre { background: var(--surface-muted); padding: var(--space-3); border-radius: 
 .login-card h1 + p { margin: var(--space-1) 0 var(--space-4); color: var(--sub); }
 .login-card h1 + .form { margin-top: var(--space-4); }
 .login-card input { min-height: 2.5rem; }
+.login-password { display: grid; gap: var(--space-1); }
+.login-password-field { position: relative; }
+.login-password-field input { width: 100%; padding-inline-end: 3rem; }
+.login-password-field input::-ms-reveal { display: none; }
+.login-password-field button { position: absolute; inset-inline-end: .25rem; top: 50%; transform: translateY(-50%); }
 .login-side { background: var(--navy); color: var(--white); padding: clamp(2rem, 6vw, 5rem); display: grid; align-content: center; justify-items: start; gap: var(--space-3); }
 .login-side h2 { font-size: clamp(1.5rem, 2.5vw, 2.25rem); line-height: 1.25; color: var(--white); }
 .login-side p { max-width: 35ch; color: #dce9f6; }

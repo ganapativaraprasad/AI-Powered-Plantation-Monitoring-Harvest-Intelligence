@@ -244,7 +244,7 @@ function ResultCard({r,images,id}: {r:Result; images:ImageRecord[]; id:string}) 
   return <section className="finding">
     <div className="row-between"><h2>{r.kind==='tree'?t('Top View Result'):t('Fruit health summary')}</h2><Badge value={demoResult(r)?t('Demo result'):r.source==='seeded'?t('Demo record'):r.analysis_status}/></div>
     {r.kind==='tree'&&(r.tree_provider||r.record?.model_version)&&<p className="result-filename">
-      {r.tree_provider&&t(treeProviderNames[r.tree_provider])}{r.tree_provider&&r.record?.model_version&&' · '}{r.record?.model_version}
+      {r.tree_provider&&t(treeProviderNames[r.tree_provider])}{r.tree_provider&&r.record?.model_version&&' · '}{r.record?.serving_models?.join(', ')||r.record?.model_version}
     </p>}
     {r.kind==='fruit'&&r.record?.filename&&<p className="result-filename">{r.record.filename}{r.record.serving_model&&<> · {r.record.serving_model}</>}</p>}
     {r.error&&<p className="alert">{r.analysis_status==='partial'&&<>{t('Provisional count. Species checks are incomplete.')} </>}{r.error}</p>}
@@ -731,6 +731,16 @@ const treeStageLabels: Record<string,string> = {
   'preparing results':'Preparing results',
 }
 
+const treeStageProgress: Record<string,number> = {
+  'local palm detection':.20,
+  'image preprocessing':.10,
+  'image analysis':.20,
+  'crown detection':.20,
+  'species classification':.50,
+  'ambiguous species verification':.80,
+  'preparing results':.95,
+}
+
 function FarmerReview({detail,reload}:{detail:SurveyDetail;reload:()=>void}) {
   const s=detail.survey
   const [notes,setNotes]=useState(s.field_observations||s.notes||'')
@@ -776,6 +786,19 @@ export function SurveyPage({user}: {user:User}) {
   const current=step||'results'
   const supervisor=user.role==='supervisor'
   const {data,error,reload}=useSurveyDetail(path,current)
+  const [cancelPending,setCancelPending]=useState<string>()
+  const [cancelError,setCancelError]=useState<{jobId:string; message:string}>()
+  async function cancelAnalysis(jobId:string) {
+    setCancelError(undefined)
+    setCancelPending(jobId)
+    try {
+      await api.post('/jobs/'+jobId+'/cancel')
+      reload()
+    } catch(err) {
+      setCancelError({jobId,message:errorMessage(err)})
+      setCancelPending(undefined)
+    }
+  }
   const farmer=user.role==='farmer'
   const historyPage=useLocalPage(data?.survey.history||[],id||'')
   const destination=farmer?'/my-surveys':supervisor?'/history':'/reviews'
@@ -807,8 +830,10 @@ export function SurveyPage({user}: {user:User}) {
     decision:'Review the harvest request and record the decision.'}
   const tree=data.results.find(result=>result.kind==='tree'&&liveResult(result)&&result.analysis_status==='completed')
   const treeEstimate=job?.kind==='tree'&&job.active
-  const fraction=treeEstimate?(job.tree_fraction??0):0
-  const percent=job?.total?Math.floor(100*(job.done+fraction)/job.total):0
+  const stageFraction=job?.tree_stage?treeStageProgress[job.tree_stage]:undefined
+  const fraction=treeEstimate&&job.status!=='queued'?(job.tree_fraction||stageFraction||0):0
+  const percent=job?.total?Math.min(job.active?99:100,Math.round(100*(job.done+fraction)/job.total)):0
+  const showPercent=job?.kind!=='tree'||!['failed','interrupted'].includes(job.status)
   const review=(current==='review'&&!showReportSelection)||(current==='decision'&&!supervisor)
   return <>
     <Header title={titles[current]||titles.results} intro={descriptions[current]||descriptions.results} action={<Badge value={s.state}/>}/>
@@ -844,17 +869,21 @@ export function SurveyPage({user}: {user:User}) {
       {job.tree_provider&&<p>{t('Tree counting provider')} · {t(treeProviderNames[job.tree_provider])}</p>}
       {job.kind==='both'&&<p>{t(job.phase==='both'?'Analyze both modules':job.phase==='fruit'?'Fruit health':'Tree counting')}
         {job.tree_status&&<> · {t('Tree counting')}: {label(job.tree_status)}</>}{job.fruit_status&&<> · {t('Fruit health')}: {label(job.fruit_status)}</>}</p>}
-      <div className="progress-ring" role="progressbar" aria-label={t(treeEstimate?'Estimated analysis progress':'Analysis progress')} aria-valuenow={percent} style={{'--progress':percent+'%'} as CSSProperties}><span><strong>{percent}%</strong></span></div>
+      {showPercent&&<div className="progress-ring" role="progressbar" aria-label={t(treeEstimate?'Estimated analysis progress':'Analysis progress')} aria-valuenow={percent} style={{'--progress':percent+'%'} as CSSProperties}><span><strong>{percent}%</strong></span></div>}
       {treeEstimate&&<p className="muted">{t('Estimated analysis progress')}</p>}
-      <Badge value={job.status}/><p>{job.done} of {job.total} {t("processed ?")} {job.failed} failed</p>
-      {job.active&&<div role="status" className="muted">
+      <Badge value={job.active&&job.cancel_requested?'cancelling':job.status}/><p>{job.done} of {job.total} {t("processed ·")} {job.failed} failed</p>
+      {job.active&&job.cancel_requested?<p role="status">{t('Stopping analysis. A request already in progress may take a moment to finish.')}</p>:
+      job.active&&<div role="status" className="muted">
         {job.status==='queued'?<p>{t('Waiting for analysis worker')}</p>:<>
           {job.kind!=='fruit'&&job.tree_stage&&treeStageLabels[job.tree_stage]&&<p>{t(treeStageLabels[job.tree_stage])}</p>}
-          {job.tree_retry&&<p>{t('Gemini retry')} {job.tree_retry.attempt}/{job.tree_retry.attempts} ? {t('Retry delay')} {Math.ceil(job.tree_retry.delay)}s</p>}
+          {job.tree_retry&&<p>{t('Gemini retry')} {job.tree_retry.attempt}/{job.tree_retry.attempts} {job.tree_retry.delay>0&&<>· {t('Retry delay')} {Math.ceil(job.tree_retry.delay)}s</>}</p>}
           {job.kind!=='tree'&&<p>{t(job.fruit_stage||'Preparing fruit images')}</p>}
           {job.fruit_model&&<p>{job.fruit_model}</p>}
         </>}
       </div>}
+      {job.active&&!job.cancel_requested&&<button type="button" className="button secondary"
+        disabled={cancelPending===job._id} onClick={()=>void cancelAnalysis(job._id)}>{t('Cancel analysis')}</button>}
+      {job.active&&cancelError?.jobId===job._id&&<p className="alert" role="alert">{cancelError.message}</p>}
       {(!job.active||job.done>job.failed)&&<Link className="button" to={path+'/results'+(job.kind==='both'?'':'?view='+job.kind)}>{t("Open results")}</Link>}</div>:<Empty>{t("No analysis has been started.")} <Link to={path+'/upload'}>{t("Upload images")}</Link></Empty>}
     </Panel><Panel title={t("Survey Info")}><dl className="facts"><div><dt>{t("Area")}</dt><dd>{s.area_name}</dd></div><div><dt>{t("Section")}</dt><dd>{s.section}</dd></div>
         <div><dt>{t("Supervisor")}</dt><dd>{s.supervisor_name}</dd></div><div><dt>{t("Survey date")}</dt><dd>{prettyDate(s.survey_date)}</dd></div><div><dt>{t("Images")}</dt><dd>{s.images.length} files</dd></div>
