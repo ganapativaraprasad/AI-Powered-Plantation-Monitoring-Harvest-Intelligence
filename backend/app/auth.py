@@ -160,6 +160,27 @@ def me(user=Depends(user_required)):
     return public(user)
 
 
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=5, max_length=256)
+
+
+@router.post("/me/password", status_code=204)
+def change_password(data: PasswordChange, request: Request, user=Depends(user_required)):
+    origin_check(request)
+    if request.app.state.settings.environment != "development" and len(data.new_password) < 12:
+        raise HTTPException(422, "Use a password with at least 12 characters.")
+    try:
+        passwords.verify(user["password_hash"], data.current_password)
+    except VerificationError:
+        raise HTTPException(422, "Current password is incorrect.") from None
+    db = request.app.state.db
+    if not db.users.update_one({"_id": user["_id"], "password_hash": user["password_hash"], "active": True},
+                               {"$set": {"password_hash": passwords.hash(data.new_password)}}).matched_count:
+        raise HTTPException(409, "Your account has changed. Sign in again.")
+    db.sessions.delete_many({"user_id": user["_id"]})
+
+
 class Activation(BaseModel):
     token: str = Field(min_length=40, max_length=200)
     password: str = Field(min_length=5, max_length=256)

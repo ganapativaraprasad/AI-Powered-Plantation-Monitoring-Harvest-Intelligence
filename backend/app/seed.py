@@ -133,10 +133,23 @@ def main():
     parser.add_argument("--custom-passwords", action="store_true", help="Prompt for distinct demo passwords.")
     parser.add_argument("--farmer-logins", action="store_true", help="Seed only the demo farmers, farms and farmer logins.")
     parser.add_argument("--fresh-demo", action="store_true", help="Create a new database containing only the current seed.")
+    parser.add_argument("--admin-only", action="store_true", help="Create the demo administrator without reseeding other records.")
     args = parser.parse_args()
     settings = Settings()
     if settings.environment != "development":
         raise SystemExit("Demo seeding is available in development only.")
+    if args.admin_only:
+        if args.fresh_demo or args.farmer_logins or args.custom_passwords:
+            parser.error("--admin-only must be used on its own.")
+        with connect(settings) as client:
+            db = client[settings.database]
+            prepare(db)
+            db.users.update_one({"_id": "demo-admin"}, {"$setOnInsert": {
+                "name": "Administrator", "email": "admin@plantation.local", "role": "admin",
+                "active": True, "organization_id": DEFAULT_ORG, "password_hash": passwords.hash(DEMO_PASSWORD),
+            }}, upsert=True)
+        print("Demo administrator is available at admin@plantation.local.")
+        return
     if args.farmer_logins and args.custom_passwords:
         parser.error("--custom-passwords applies to the staff demo accounts.")
     if args.fresh_demo and args.farmer_logins:

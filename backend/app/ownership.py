@@ -24,19 +24,35 @@ def staff(user, *roles):
         raise HTTPException(403, "This action is unavailable for your role.")
 
 
-def farmer_scope(user):
-    return {**organization_scope(user), **({"user_id": user["_id"]} if user["role"] == "farmer" else {})}
+def assigned_farms(db, user):
+    return db.farms.distinct("_id", {**organization_scope(user), "supervisor_id": user["_id"]})
+
+
+def farm_scope(user):
+    return {**organization_scope(user), **({"supervisor_id": user["_id"]} if user["role"] == "supervisor" else {})}
+
+
+def farmer_scope(db, user):
+    org = organization_scope(user)
+    if user["role"] == "farmer":
+        return {**org, "user_id": user["_id"]}
+    if user["role"] == "supervisor":
+        assigned = db.farms.distinct("farmer_id", farm_scope(user))
+        registered_with_farms = db.farms.distinct("farmer_id", org)
+        return {**org, "$and": [{"$or": [{"_id": {"$in": assigned}},
+            {"registered_by": user["_id"], "_id": {"$nin": registered_with_farms}}]}]}
+    return org
 
 
 def farmer_record(db, ident, user):
-    row = db.farmers.find_one({"_id": ident, **farmer_scope(user)})
+    row = db.farmers.find_one({"_id": ident, **farmer_scope(db, user)})
     if not row:
         raise HTTPException(404, "Farmer not found.")
     return row
 
 
 def farm_record(db, ident, user, farmer_id=None):
-    query = {"_id": ident, **organization_scope(user)}
+    query = {"_id": ident, **farm_scope(user)}
     if farmer_id:
         query["farmer_id"] = farmer_id
     row = db.farms.find_one(query)

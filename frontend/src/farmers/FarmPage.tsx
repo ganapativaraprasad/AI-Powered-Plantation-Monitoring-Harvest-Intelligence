@@ -216,7 +216,7 @@ export function FarmSurveyForm({user}:{user:User}) {
         ]}/>
         {!farm&&user.role==='supervisor'&&<ValueHelp label="Farmer" kind="farmer" value={owner} required
           onChange={row=>{setOwner(row);setFarm(null);setSection(null)}} context={{status:'active'}}/>}
-        {!farm&&<ValueHelp label="Farm" kind="farm" value={choice} disabled={!owner} required context={{farmer_id:owner?._id||'',status:'active'}}
+        {!farm&&<ValueHelp label="Farm" kind="farm" value={choice} disabled={!owner} required context={{farmer_id:owner?._id||'',status:'active',for_survey:'true'}}
           onChange={row=>{setFarm(row);setSection(null)}}/>}
         <ValueHelp label="Section" kind="section" value={section} disabled={!selectedFarm} context={{farm_id:selectedFarm?._id||'',status:'active'}}
           onChange={row=>{form.changed();setSection(row)}}/>

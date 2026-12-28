@@ -7,7 +7,7 @@ export const api = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1', withCredentials: true,
 })
 let token: string | null = null
-export type User = { _id: string; name: string; email: string; role: 'supervisor' | 'manager' | 'farmer'; language?: string }
+export type User = { _id: string; name: string; email: string; role: 'admin' | 'supervisor' | 'manager' | 'farmer'; language?: string }
 type Session = { user: User; access_token: string }
 let renewing: Promise<User> | null = null
 export function refreshSession() {
@@ -34,7 +34,7 @@ api.interceptors.response.use(response => response, async error => {
 })
 export async function login(identifier: string, password: string) {
   const username = identifier.trim().toLowerCase()
-  const email = username === 'supervisor' || username === 'manager' ? `${username}@plantation.local` : identifier
+  const email = ['admin','supervisor','manager'].includes(username) ? `${username}@plantation.local` : identifier
   const { data } = await api.post<Session>('/auth/login', { email, password }, {timeout: readTimeout})
   token = data.access_token
   return data.user

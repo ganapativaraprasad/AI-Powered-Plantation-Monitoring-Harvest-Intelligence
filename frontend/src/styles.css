@@ -489,6 +489,7 @@ input:is([type="checkbox"], [type="radio"]) { width: 1rem; height: 1rem; accent-
 .registry-facts > div:last-child { border-bottom: 1px solid var(--table-line); }
 .registry-table td { white-space: nowrap; }
 .registry-table .number { text-align: end; }
+.registry-table .assignment-radio { width: 1.125rem; height: 1.125rem; min-height: 0; margin: 0; accent-color: var(--primary, #0a6ed1); cursor: pointer; }
 .registry-table td:has(.count-form) { white-space: normal; min-width: 12rem; }
 .registry-table :is(a + button, a + form) { margin-inline-start: var(--space-2); }
 .sort-button {

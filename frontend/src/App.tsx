@@ -10,6 +10,8 @@ import { Empty, Header, Panel, Pending, label, prettyDate, useData } from './sha
 import type { Notice } from './types'
 import { ScreenPopover } from './popups'
 import { Pager, type Page } from './farmers/tables'
+import { FarmAssignments, StaffManagement } from './Administration'
+import { AccountProfile } from './Profile'
 
 const SurveyAreas = lazy(() => import('./SurveyAreas'))
 const registry = () => import('./farmers/Directory')
@@ -79,6 +81,7 @@ function Notifications(){
 }
 
 function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
+  const admin=user.role==='admin'
   const manager=user.role==='manager'
   const farmer=user.role==='farmer'
   const [telugu,setTelugu]=useState(()=>localStorage.getItem('plantation-language')==='te'),[drawer,setDrawer]=useState(false),[error,setError]=useState('')
@@ -88,12 +91,15 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
   const [menu,setMenu]=useState<'help'|'account'|null>(null)
   useEffect(()=>{setDrawer(false);setMenu(null)},[location.pathname,location.search])
   function chooseLanguage(te:boolean){setLanguage(te);setTelugu(te)}
-  const notices=useData<Notice[]>('/notifications',20000)
-  const nav=farmer?[
+  const notices=useData<Notice[]>(admin?'':'/notifications',20000)
+  const nav=admin?[
+    ['Overview','అవలోకనం','/',LayoutGrid],['Staff management','సిబ్బంది నిర్వహణ','/staff',UserRound],['Farm assignments','తోటల కేటాయింపు','/farm-assignments',MapPin],
+  ] as const:farmer?[
     ['Overview','అవలోకనం','/',LayoutGrid],['My Farms','నా తోటలు','/my-farms',MapPin],['My Surveys','నా సర్వేలు','/my-surveys',ClipboardList],
     ['My Harvests','నా కోతలు','/my-harvests',Sprout],['My Profile','నా ప్రొఫైల్','/my-profile',UserRound],
   ] as const:manager?[
     ['Overview','అవలోకనం','/',LayoutGrid],['Farmers','రైతులు','/farmers',UserRound],['Supervisors & Areas','పర్యవేక్షకులు, ప్రాంతాలు','/areas',MapPin],
+    ['Supervisor management','పర్యవేక్షకుల నిర్వహణ','/staff',UserRound],['Farm assignments','తోటల కేటాయింపు','/farm-assignments',MapPin],
     ['Survey Reviews','సర్వే సమీక్షలు','/reviews',ClipboardList],['Harvest Decisions','కోత నిర్ణయాలు','/decisions',ClipboardCheck],
     ['Approved Plans','ఆమోదించిన ప్రణాళికలు','/plans',Sprout],
   ] as const:[
@@ -108,18 +114,18 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
     <a className="skip" href="#content">{t("Skip to content")}</a>
     <header className="topbar">
       <div className="top-left"><button className="icon-button menu-toggle" aria-label={t("Open navigation")} onClick={()=>setDrawer(true)}><Menu size={20}/></button><Link to="/" className="home-brand"><Brand/></Link></div>
-      <form className="top-search" role="search" onSubmit={event=>{
+      {!admin&&<form className="top-search" role="search" onSubmit={event=>{
         event.preventDefault()
         const query=String(new FormData(event.currentTarget).get('q')||'').trim()
         navigate((farmer?'/my-surveys':'/history')+(query?'?q='+encodeURIComponent(query):''))
-      }}><Search size={15}/><input type="search" aria-label={t("Search surveys")} name="q" maxLength={100} placeholder={t("Search")}/></form>
+      }}><Search size={15}/><input type="search" aria-label={t("Search surveys")} name="q" maxLength={100} placeholder={t("Search")}/></form>}
       <div className="top-actions" onKeyDown={event=>{if(event.key==='Escape')setMenu(null)}}>
-        <Link className="icon-button notice-trigger" to="/notifications" aria-label={t("Notifications")}><Bell size={17}/>{notices.data?.some(n=>!n.read)&&<i/>}</Link>
-        {!farmer&&<div className="top-menu"><button type="button" className="icon-button" title={t("Help")} aria-label={t("Help")} aria-expanded={menu==='help'} onClick={()=>setMenu(menu==='help'?null:'help')}><CircleHelp size={17}/></button>
+        {!admin&&<Link className="icon-button notice-trigger" to="/notifications" aria-label={t("Notifications")}><Bell size={17}/>{notices.data?.some(n=>!n.read)&&<i/>}</Link>}
+        {!farmer&&!admin&&<div className="top-menu"><button type="button" className="icon-button" title={t("Help")} aria-label={t("Help")} aria-expanded={menu==='help'} onClick={()=>setMenu(menu==='help'?null:'help')}><CircleHelp size={17}/></button>
           {menu==='help'&&<ScreenPopover className="top-popover" matchAnchor={false} onDismiss={()=>setMenu(null)}><Link to="/history">{t("Reports")}</Link></ScreenPopover>}</div>}
         <div className="language-options" aria-label={t("Navigation language")}><button className="language" aria-pressed={!telugu} onClick={()=>chooseLanguage(false)}>English</button><button className="language" aria-pressed={telugu} onClick={()=>chooseLanguage(true)}>తెలుగు</button></div>
-        <div className="top-menu"><button type="button" className="role-button" aria-label={t("Account")} aria-expanded={menu==='account'} onClick={()=>setMenu(menu==='account'?null:'account')}><UserRound size={15}/><span>{farmer?t('Farmer'):manager?t('Manager'):t('Supervisor')}</span><ChevronDown size={13}/></button>
-          {menu==='account'&&<ScreenPopover className="top-popover" matchAnchor={false} onDismiss={()=>setMenu(null)}><strong>{user.name}</strong><button onClick={()=>{void signout().catch(err=>setError(errorMessage(err)))}}><LogOut size={15}/>{t("Sign out")}</button></ScreenPopover>}</div>
+        <div className="top-menu"><button type="button" className="role-button" aria-label={t("Account")} aria-expanded={menu==='account'} onClick={()=>setMenu(menu==='account'?null:'account')}><UserRound size={15}/><span>{admin?t('Administrator'):farmer?t('Farmer'):manager?t('Manager'):t('Supervisor')}</span><ChevronDown size={13}/></button>
+          {menu==='account'&&<ScreenPopover className="top-popover" matchAnchor={false} onDismiss={()=>setMenu(null)}><strong>{user.name}</strong><Link to={farmer?'/my-profile':'/account'}><UserRound size={15}/>{t('My Profile')}</Link>{farmer&&<Link to="/account">{t('Account details')}</Link>}<button onClick={()=>{void signout().catch(err=>setError(errorMessage(err)))}}><LogOut size={15}/>{t("Sign out")}</button></ScreenPopover>}</div>
       </div>
     </header>
     {drawer&&<button className="scrim" onClick={()=>setDrawer(false)} aria-label={t("Close navigation")}/>}
@@ -127,14 +133,21 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
       <button className="icon-button side-close" aria-label={t("Close navigation")} onClick={()=>setDrawer(false)}><X size={20}/></button>
       <nav aria-label={t("Main navigation")}>
         <small className="nav-caption">{t("Field work")}</small>{nav.map(([word,translation,to,Icon])=><NavLink end={to==='/'} to={to} key={to} className={({isActive})=>isActive||detailNav===to?'active':undefined} aria-current={detailNav===to?'page':undefined}><Icon size={16}/>{telugu?translation:word}</NavLink>)}
-        {!farmer&&<><small className="nav-caption">{t("Records")}</small>
+        {!farmer&&!admin&&<><small className="nav-caption">{t("Records")}</small>
           <NavLink to="/history"><FileText size={16}/>{telugu?'నివేదికలు':t('Reports')}</NavLink></>}
+        {!farmer&&<NavLink to="/account"><UserRound size={16}/>{t('My Profile')}</NavLink>}
       </nav>
     </aside>
     <div className="workspace">
       <main id="content" className="content">
         {error&&<p className="alert" role="alert">{error}</p>}
-        <Suspense fallback={<Pending/>}><Routes>
+        <Suspense fallback={<Pending/>}>{admin?<Routes>
+          <Route index element={<AdminOverview/>}/>
+          <Route path="/staff" element={<StaffManagement user={user}/>}/>
+          <Route path="/farm-assignments" element={<FarmAssignments/>}/>
+          <Route path="/account" element={<AccountProfile user={user} signout={signout}/>}/>
+          <Route path="*" element={<Navigate to="/" replace/>}/>
+        </Routes>:<Routes>
           <Route index element={farmer?<FarmerHome/>:<Dashboard user={user} telugu={telugu}/>}/>
           {!farmer&&<Route path="/farmers" element={<Farmers user={user}/>}/>}
           {!farmer&&<Route path="/farmers/:farmerId/:tab?" element={<FarmerProfile user={user}/>}/>}
@@ -147,6 +160,7 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
           {farmer&&<Route path="/my-surveys" element={<FarmSurveys user={user}/>}/>}
           {farmer&&<Route path="/my-harvests" element={<><Header title="My Harvests"/><Harvests user={user} farmerId={user._id}/></>}/>}
           {farmer&&<Route path="/my-profile/:tab?" element={<FarmerProfile user={user}/>}/>}
+          <Route path="/account" element={<AccountProfile user={user} signout={signout}/>}/>
           {!farmer&&<Route path="/areas" element={manager?<Areas/>:<SurveyAreas user={user}/>}/>}
           {!farmer&&<Route path="/areas/map" element={<SurveyAreas user={user}/>}/>}
           {!farmer&&!manager&&<Route path="/areas/new" element={<Navigate to="/uploads" replace/>}/>}
@@ -157,15 +171,27 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
           {manager&&<Route path="/reviews" element={<SurveyList kind="reviews"/>}/>}
           {manager&&<Route path="/decisions" element={<SurveyList kind="decisions"/>}/>}
           {manager&&<Route path="/plans" element={<SurveyList kind="plans"/>}/>}
+          {manager&&<Route path="/staff" element={<StaffManagement user={user}/>}/>}
+          {manager&&<Route path="/farm-assignments" element={<FarmAssignments/>}/>}
           {!farmer&&<Route path="/history" element={<SurveyList kind="reports"/>}/>}
           <Route path="/analysis-reports" element={<AnalysisReports user={user}/>}/>
           <Route path="/surveys/:id/:step?" element={<SurveyPage user={user}/>}/>
           <Route path="/notifications" element={<Notifications/>}/>
           <Route path="*" element={<Navigate to="/" replace/>}/>
-        </Routes></Suspense>
+        </Routes>}</Suspense>
       </main>
     </div>
   </div>
+}
+function AdminOverview(){
+  const managers=useData<Page<unknown>>('/administration/staff?role=manager&limit=1')
+  const supervisors=useData<Page<unknown>>('/administration/staff?role=supervisor&limit=1')
+  const farms=useData<Page<unknown>>('/administration/farms?limit=1')
+  return <><Header title="Administrator overview" intro="Manage plantation staff and farm assignments."/>
+    <div className="filter-grid">{[
+      ['Managers',managers.data?.total,'/staff'],['Supervisors',supervisors.data?.total,'/staff'],['Registered farms',farms.data?.total,'/farm-assignments'],
+    ].map(([name,count,path])=><Panel key={String(name)} title={String(name)}><h1>{count??'—'}</h1><Link className="button secondary" to={String(path)}>{t('View details')}</Link></Panel>)}</div>
+    <Panel title="Manage plantation"><div className="actions"><Link className="button" to="/staff">{t('Staff management')}</Link><Link className="button secondary" to="/farm-assignments">{t('Farm assignments')}</Link></div></Panel></>
 }
 function ActivateFarmer({secret,close}:{secret:string;close:()=>void}) {
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[ready,setReady]=useState(false)

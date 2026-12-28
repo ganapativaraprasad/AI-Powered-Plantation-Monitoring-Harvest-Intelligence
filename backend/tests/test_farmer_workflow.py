@@ -69,17 +69,18 @@ class FarmerWorkflowTests(unittest.TestCase):
         outsider = self.login_as("s2@example.com", secret)
         second = self.farmer(peer, "9999999999", "Lakshmi")
         listing = self.api("GET", "/farmers?limit=1&sort=name&direction=-1", peer)
-        self.assertEqual(listing["total"], 2)
-        self.assertEqual(listing["items"][0]["_id"], first["_id"])
+        self.assertEqual(listing["total"], 1)
+        self.assertEqual(listing["items"][0]["_id"], second["_id"])
         self.assertEqual(self.api("GET", "/farmers", outsider)["total"], 0)
         self.api("GET", "/farmers/"+first["_id"], outsider, 404)
-        self.assertEqual(self.api("GET", "/value-help/farmer?q=rames", peer)["total"], 1)
+        self.assertEqual(self.api("GET", "/value-help/farmer?q=rames", peer)["total"], 0)
         self.assertEqual(self.api("GET", "/value-help/village?district=Wrong", peer)["total"], 0)
-        farm_a = self.farm(first["_id"], peer)
-        self.farm(first["_id"], peer, "Farm B")
+        farm_a = self.farm(first["_id"], supervisor)
+        self.farm(first["_id"], supervisor, "Farm B")
+        self.api("GET", f"/farms/{farm_a['_id']}", peer, 404)
         self.assertEqual(self.api("GET", f"/farmers/{first['_id']}", manager)["summary"]["farms"], 2)
         self.assertEqual(self.api("GET", f"/farms/{farm_a['_id']}", manager)["farm"]["farmer_id"], first["_id"])
-        self.api("POST", "/auth/farmer-invitations/"+first["_id"], peer, 403)
+        self.api("POST", "/auth/farmer-invitations/"+first["_id"], peer, 404)
         token = self.api("POST", "/auth/farmer-invitations/"+first["_id"], supervisor, 201)["token"]
         activation = {"token": token, "password": "12345"}
         self.api("POST", "/auth/activate-farmer", expected=422, json={**activation, "password": "1234"})
@@ -117,6 +118,64 @@ class FarmerWorkflowTests(unittest.TestCase):
         self.assertEqual(self.api("GET", f"/surveys?for_upload=true&farmer_id={owner}&farm_id={farm}", supervisor)["total"], 1)
         self.app.state.db.farms.update_one({"_id": farm}, {"$set": {"status": "inactive"}})
         self.api("POST", f"/surveys/{ident}/images", supervisor, 409, **upload)
+
+    def test_staff_administration_and_farm_assignment(self):
+        db = self.app.state.db
+        secret = token_urlsafe(24)
+        db.users.insert_one({"_id": "admin-test", "name": "Admin", "email": "admin@example.com", "role": "admin",
+                             "organization_id": "local", "active": True, "password_hash": passwords.hash(secret)})
+        admin = self.login_as("admin@example.com", secret)
+        manager = self.login("manager")
+        supervisor = self.login("supervisor")
+        payload = {"name": "New manager", "email": "manager2@example.com", "role": "manager", "password": secret}
+        self.api("POST", "/administration/staff", supervisor, 403, json=payload)
+        self.api("POST", "/administration/staff", manager, 403, json=payload)
+        other_manager = self.api("POST", "/administration/staff", admin, 201, json=payload)
+        self.assertNotIn("password_hash", other_manager)
+        new_staff = self.api("POST", "/administration/staff", manager, 201, json={**payload,
+            "name": "New supervisor", "email": "supervisor2@example.com", "role": "supervisor"})
+        staff_login = self.login_as(new_staff["email"], secret)
+        self.api("GET", "/administration/staff", staff_login, 403)
+        owner = self.farmer(supervisor, "9888888890", "Assigned owner")["_id"]
+        farm = self.farm(owner, supervisor)
+        path = f"/administration/farms/{farm['_id']}/assignment"
+        self.api("PUT", path, self.login_as(other_manager["email"], secret), 404, json={"supervisor_id": new_staff["_id"], "expected_supervisor_id": "demo-supervisor"})
+        self.api("PUT", path, manager, 200, json={"supervisor_id": new_staff["_id"], "expected_supervisor_id": "demo-supervisor"})
+        self.assertEqual(db.farms.find_one({"_id": farm["_id"]})["supervisor_id"], new_staff["_id"])
+        survey = {"farm_id": farm["_id"], "farmer_id": owner, "survey_date": "2026-12-05"}
+        self.api("POST", "/surveys", supervisor, 404, json=survey)
+        self.api("GET", f"/farms/{farm['_id']}", supervisor, 404)
+        self.assertEqual(self.api("GET", "/farmers", staff_login)["summary"]["farms"], 1)
+        self.assertEqual(self.api("GET", "/farmers", staff_login)["total"], 1)
+        self.api("GET", f"/farmers/{owner}", supervisor, 404)
+        self.assertEqual(self.api("POST", "/surveys", staff_login, 201, json=survey)["supervisor_id"], new_staff["_id"])
+        self.api("PUT", path, manager, 409, json={"supervisor_id": "demo-supervisor", "expected_supervisor_id": new_staff["_id"]})
+        self.api("PATCH", "/administration/staff/" + new_staff["_id"], manager, 409, json={"active": False})
+
+    def test_shared_farmer_scopes_each_farm_and_account_password(self):
+        supervisor = self.login("supervisor")
+        manager = self.login("manager")
+        password = token_urlsafe(20)
+        peer = self.api("POST", "/administration/staff", manager, 201, json={
+            "name": "Peer", "email": "peer@example.com", "role": "supervisor", "password": password})
+        peer_login = self.login_as(peer["email"], password)
+        owner = self.farmer(supervisor, "9888888891", "Shared owner")["_id"]
+        first = self.farm(owner, supervisor, "First farm")
+        second = self.farm(owner, supervisor, "Second farm")
+        self.api("PUT", f"/administration/farms/{second['_id']}/assignment", manager, json={
+            "supervisor_id": peer["_id"], "expected_supervisor_id": "demo-supervisor"})
+        for auth, visible, hidden in ((supervisor, first, second), (peer_login, second, first)):
+            self.assertEqual(self.api("GET", f"/farmers/{owner}/farms", auth)["total"], 1)
+            self.assertEqual(self.api("GET", f"/farmers/{owner}", auth)["summary"]["farms"], 1)
+            self.api("GET", f"/farms/{hidden['_id']}", auth, 404)
+            self.assertEqual(self.api("GET", f"/value-help/farm?farmer_id={owner}", auth)["items"][0]["_id"], visible["_id"])
+        row = self.api("POST", "/surveys", peer_login, 201, json={"farmer_id": owner, "farm_id": second["_id"], "survey_date": "2026-12-05"})
+        self.api("GET", f"/surveys/{row['_id']}", supervisor, 404)
+        self.assertEqual(self.api("GET", f"/surveys?farmer_id={owner}", supervisor)["total"], 0)
+        self.api("POST", "/auth/me/password", peer_login, 422, json={"current_password": "incorrect", "new_password": "new-password"})
+        self.api("POST", "/auth/me/password", peer_login, 204, json={"current_password": password, "new_password": "new-password"})
+        self.api("GET", "/auth/me", peer_login, 401)
+        self.assertEqual(self.api("GET", "/auth/me", self.login_as(peer["email"], "new-password"))["_id"], peer["_id"])
 
     def test_land_map_scope_and_boundary_import(self):
         supervisor = self.login("supervisor")

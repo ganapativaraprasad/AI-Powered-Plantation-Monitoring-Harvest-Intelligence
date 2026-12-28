@@ -16,7 +16,7 @@ from pymongo.errors import DuplicateKeyError, OperationFailure
 from .auth import user_required
 from .database import now
 from .harvests import harvest_metrics, history_rows, local_today
-from .ownership import farmer_record, farmer_scope, farm_record, organization, organization_scope, staff
+from .ownership import assigned_farms, farmer_record, farmer_scope, farm_record, farm_scope, organization, organization_scope, staff
 
 router = APIRouter(tags=["Farmer registry"])
 LOCATIONS = ("state", "district", "mandal", "village")
@@ -184,7 +184,9 @@ def ownership_lookup(collection, fields, group):
 def list_farmers(request: Request, user=Depends(user_required)):
     staff(user)
     db = request.app.state.db
-    scope = farmer_scope(user)
+    scope = farmer_scope(db, user)
+    accessible = {"farm_id": {"$in": assigned_farms(db, user)}} if user["role"] == "supervisor" else {}
+    farm_filter = {"supervisor_id": user["_id"]} if user["role"] == "supervisor" else {}
     query = {**scope, **field_filters(request, (*LOCATIONS, "status", "registered_by"), ("_id", "name", "mobile"))}
     dates = range_filter(request, "registered_from", "registered_to", lambda value: date.fromisoformat(value).isoformat())
     if dates:
@@ -197,10 +199,10 @@ def list_farmers(request: Request, user=Depends(user_required)):
     order = {key: direction}
     order.setdefault("_id", 1)
     pipeline = [{"$match": query},
-                ownership_lookup("farms", {}, {"count": {"$sum": 1}, "land": {"$sum": "$land_acres"}}),
-                ownership_lookup("surveys", {"state": "approved", "plan.actual_date": {"$type": "string"}},
+                ownership_lookup("farms", farm_filter, {"count": {"$sum": 1}, "land": {"$sum": "$land_acres"}}),
+                ownership_lookup("surveys", {**accessible, "state": "approved", "plan.actual_date": {"$type": "string"}},
                                  {"latest": {"$max": "$plan.actual_date"}}),
-                ownership_lookup("harvest_records", {"status": "completed"}, {"latest": {"$max": "$actual_date"}}),
+                ownership_lookup("harvest_records", {**accessible, "status": "completed"}, {"latest": {"$max": "$actual_date"}}),
                 {"$set": {"farm_count": {"$ifNull": [{"$first": "$farms_totals.count"}, 0]},
                           "land_acres": {"$ifNull": [{"$first": "$farms_totals.land"}, 0]},
                           "last_actual_date": {"$max": [{"$first": "$surveys_totals.latest"}, {"$first": "$harvest_records_totals.latest"}]}}},
@@ -208,7 +210,7 @@ def list_farmers(request: Request, user=Depends(user_required)):
                                                        "endDate": {"$toDate": local_today(request).isoformat()}, "unit": "day"}}}},
                 {"$sort": order}, {"$skip": start}, {"$limit": size},
                 {"$project": {**PROJECTION, "farms_totals": 0, "surveys_totals": 0, "harvest_records_totals": 0}}]
-    stats = next(db.farms.aggregate([{"$match": organization_scope(user)},
+    stats = next(db.farms.aggregate([{"$match": farm_scope(user)},
                                      {"$group": {"_id": None, "count": {"$sum": 1}, "area": {"$sum": "$land_acres"}}}]), {})
     return {"items": list(db.farmers.aggregate(pipeline)), "total": db.farmers.count_documents(query),
             "summary": {"farmers": db.farmers.count_documents(scope), "active_farmers": db.farmers.count_documents({**scope, "status": "active"}),
@@ -243,11 +245,15 @@ def latest_count(db, query):
             "at": found["verification"]["at"]} if found else None
 
 
-def farmer_details(db, row, today):
+def farmer_details(db, row, today, user):
     ident = row["_id"]
     query = {"organization_id": row["organization_id"], "farmer_id": ident}
-    farms = list(db.farms.find(query, {"land_acres": 1, "status": 1}))
+    farms = list(db.farms.find({**query, **farm_scope(user)}, {"land_acres": 1, "status": 1}))
     harvests = history_rows(db, row)
+    if user["role"] == "supervisor":
+        ids = [farm["_id"] for farm in farms]
+        query["farm_id"] = {"$in": ids}
+        harvests = [item for item in harvests if item.get("farm_id") in ids]
     kept = {key: value for key, value in row.items() if key not in PROJECTION}
     account = db.users.find_one({"_id": row["user_id"], "active": True, "role": "farmer",
                                  "organization_id": row["organization_id"]}, {"username": 1})
@@ -270,13 +276,13 @@ def farmer_details(db, row, today):
 def my_farmer(request: Request, user=Depends(user_required)):
     staff(user, "farmer")
     db = request.app.state.db
-    return farmer_details(db, farmer_record(db, user["_id"], user), local_today(request))
+    return farmer_details(db, farmer_record(db, user["_id"], user), local_today(request), user)
 
 
 @router.get("/farmers/{ident}", response_model=FarmerProfileResponse)
 def farmer(ident: str, request: Request, user=Depends(user_required)):
     db = request.app.state.db
-    return farmer_details(db, farmer_record(db, ident, user), local_today(request))
+    return farmer_details(db, farmer_record(db, ident, user), local_today(request), user)
 
 
 @router.get("/farmers/{ident}/analysis-history")
@@ -285,6 +291,8 @@ def farmer_analysis_history(ident: str, request: Request, user=Depends(user_requ
     owner = farmer_record(db, ident, user)
     survey_match = {"organization_id": owner["organization_id"], "farmer_id": owner["_id"],
                     "farm_id": {"$type": "string"}, **field_filters(request, ("farm_id",))}
+    if user["role"] == "supervisor":
+        survey_match["$and"] = [{"farm_id": {"$in": assigned_farms(db, user)}}]
 
     result_match = field_filters(request, ("kind", "analysis_status"))
     timezone = request.app.state.settings.organization_timezone
@@ -382,6 +390,8 @@ def farms(ident: str, request: Request, user=Depends(user_required)):
     owner = farmer_record(db, ident, user)
     query = {"farmer_id": ident, "organization_id": owner["organization_id"],
              **field_filters(request, ("village", "status"), ("_id", "name", "crop_type"))}
+    if user["role"] == "supervisor":
+        query["supervisor_id"] = user["_id"]
     if request.query_params.get("q"):
         query["$or"] = [{key: pattern(request.query_params["q"])} for key in ("_id", "name", "village")]
     bounds = range_filter(request, "land_from", "land_to", float)
@@ -401,8 +411,19 @@ def create_farm(ident: str, data: FarmInput, request: Request, user=Depends(user
     if farmer["status"] != "active":
         raise HTTPException(409, "This farmer registration is inactive.")
     manager_query = {**organization_scope(user), "role": "manager", "active": True}
+    if user.get("manager_id"):
+        manager_query["_id"] = user["manager_id"]
+        if data.manager_id and data.manager_id != user["manager_id"]:
+            raise HTTPException(403, "Choose your responsible manager.")
     if data.manager_id:
         manager_query["_id"] = data.manager_id
+    elif not user.get("manager_id"):
+        # Legacy supervisors may already have a single responsible manager even
+        # when the account predates explicit staff hierarchy fields.
+        assigned = {**organization_scope(user), "supervisor_id": user["_id"]}
+        known = set(db.farms.distinct("manager_id", assigned) + db.areas.distinct("manager_id", assigned)) - {None}
+        if len(known) == 1:
+            manager_query["_id"] = next(iter(known))
     managers = list(db.users.find(manager_query, {"_id": 1}).limit(2))
     if len(managers) != 1:
         raise HTTPException(422, "Choose an active manager from your organization.")
@@ -544,12 +565,14 @@ def value_help(kind: str, request: Request, user=Depends(user_required)):
     org = organization_scope(user)
     if kind == "farmer":
         staff(user)
-        query = {**farmer_scope(user), **field_filters(request, (*LOCATIONS, "status"))}
+        query = {**farmer_scope(db, user), **field_filters(request, (*LOCATIONS, "status"))}
         fields, store = ("_id", "name", "mobile", "village", "district"), db.farmers
     elif kind == "farm":
         owner = farmer_record(db, params.get("farmer_id") or user["_id"], user)
         query = {"organization_id": owner["organization_id"], "farmer_id": owner["_id"],
                  **field_filters(request, ("status", "district", "village"))}
+        if user["role"] == "supervisor":
+            query["supervisor_id"] = user["_id"]
         fields, store = ("_id", "name", "village"), db.farms
     elif kind in {"section", "survey", "harvest"}:
         farm, owner = farm_record(db, params.get("farm_id", ""), user)
@@ -572,8 +595,10 @@ def value_help(kind: str, request: Request, user=Depends(user_required)):
         position = LOCATIONS.index(kind)
         parents = {key: params[key] for key in LOCATIONS[:position] if params.get(key)}
         # Locations come from registered records. New values may be entered in registration forms.
-        query = {**farmer_scope(user), **parents, kind: pattern(text) if text else {"$type": "string"}}
+        query = {**farmer_scope(db, user), **parents, kind: pattern(text) if text else {"$type": "string"}}
         farm_query = {**org, **parents, kind: query[kind]}
+        if user["role"] == "supervisor":
+            farm_query["supervisor_id"] = user["_id"]
         if user["role"] == "farmer":
             farm_query["farmer_id"] = user["_id"]
         grouped = db.farmers.aggregate([{"$match": query}, {"$project": {kind: 1}},
@@ -586,8 +611,12 @@ def value_help(kind: str, request: Request, user=Depends(user_required)):
     elif kind in {"registered_by", "manager"}:
         staff(user)
         query = {**org, "role": "manager" if kind == "manager" else "supervisor"}
+        if kind == "registered_by" and user["role"] == "supervisor":
+            query["_id"] = {"$in": db.farmers.distinct("registered_by", farmer_scope(db, user))}
         if kind == "manager":
             query["active"] = True
+            if user["role"] == "supervisor" and user.get("manager_id"):
+                query["_id"] = user["manager_id"]
         fields, store = ("name",), db.users
     else:
         raise HTTPException(404, "Value help is unavailable.")
