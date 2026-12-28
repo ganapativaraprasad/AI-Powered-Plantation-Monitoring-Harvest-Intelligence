@@ -301,6 +301,8 @@ def recover_uncovered_trees(image, analyzer, scan, base_candidates, max_side, pr
     candidates = list(base_candidates)
     duplicates = 0
     for index, region in enumerate(regions, start=primary_count):
+        if getattr(analyzer, "telemetry", None):
+            analyzer.telemetry.region = (index - primary_count, len(regions), True)
         trees, removed = scan_region(image, analyzer, scan, region, index, max_side, recovery=True)
         duplicates += removed
         candidates.extend((tree, index) for tree in trees)
@@ -316,6 +318,8 @@ def analyze_regions(image, analyzer, scan, max_side):
     candidates = []
     duplicates = 0
     for index, region in enumerate(regions):
+        if getattr(analyzer, "telemetry", None):
+            analyzer.telemetry.region = (index, len(regions), False)
         trees, removed = scan_region(image, analyzer, scan, region, index, max_side)
         duplicates += removed
         candidates.extend((tree, index) for tree in trees)
@@ -353,7 +357,7 @@ def analyze_image(
             scan.overview_failure = error
             # A regional failure must not be presented as the complete image count.
             provisional = scan.overview_progress.analysis
-            if not staged or provisional is None or scan.region_progress or not annotate_partial:
+            if not staged or provisional is None or scan.region_progress or (not annotate_partial and error.http_status != 429):
                 raise
             analysis = provisional
             submitted_size = image.size if version == "v6" else submitted_size

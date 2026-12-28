@@ -15,7 +15,7 @@ type ModelCatalog = {default: string | null; configured_default?: string; models
 type Config = {profile?: string; thinking?: string; model: string; mode: string; customization: string; verify: boolean; verification_model?: string; crop_mode: string; roi?: number[]; isolate_roi?: boolean; harvest_context?: Record<string,unknown>}
 const initialConfig: Config = {model:'',profile:'Standard',thinking:'low',mode:'batch',customization:'Research-Enhanced Gemini',verify:false,crop_mode:'Off'}
 type TreeConfig = {model:string; scan_mode:'regional'|'overview'; palms_only:boolean; verify:boolean; verification_model:string}
-const initialTreeConfig:TreeConfig={model:'',scan_mode:'regional',palms_only:false,verify:true,verification_model:''}
+const initialTreeConfig:TreeConfig={model:'',scan_mode:'overview',palms_only:false,verify:true,verification_model:''}
 const fileExports = (record: unknown, name: string) => {
   const href=URL.createObjectURL(new Blob([JSON.stringify(record,null,2)],{type:'application/json'}))
   const link=document.createElement('a');link.href=href;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(href),1000)
@@ -247,8 +247,9 @@ function ResultCard({r,images,id}: {r:Result; images:ImageRecord[]; id:string}) 
       {r.tree_provider&&t(treeProviderNames[r.tree_provider])}{r.tree_provider&&r.record?.model_version&&' · '}{r.record?.model_version}
     </p>}
     {r.kind==='fruit'&&r.record?.filename&&<p className="result-filename">{r.record.filename}{r.record.serving_model&&<> · {r.record.serving_model}</>}</p>}
-    {r.error?<p className="alert">{r.error}</p>:r.kind==='tree'?<TreeFinding record={r.record} provider={r.tree_provider}/>
-    :r.record?<FruitHealthOverview record={r.record}/>:null}
+    {r.error&&<p className="alert">{r.analysis_status==='partial'&&<>{t('Provisional count. Species checks are incomplete.')} </>}{r.error}</p>}
+    {r.kind==='tree'&&r.record?<TreeFinding record={r.record} provider={r.tree_provider}/>:
+      !r.error&&r.record?<FruitHealthOverview record={r.record}/>:null}
     <div className="image-rail">{images.filter(i=>r.image_ids.includes(i._id)).map(i=><Thumb key={i._id} image={i} survey={id}/>)}</div>
     <details><summary>{r.kind==='fruit'?t('Gemini diagnostics and raw JSON'):t('Provider response')}</summary>
       {r.kind==='fruit'&&r.record&&<p>{r.record.seconds!=null&&<strong>{t("Analysis time including bunches")} {r.record.seconds.toFixed(1)} s. </strong>}{t("Requested")} {r.record.options?.model||'—'} · Serving {r.record.serving_model||'Unavailable'} · Prompt {r.record.prompt_version||'—'} · {r.record.customization_method||r.source} · {r.record.analysis_mode||'—'}</p>}
@@ -298,7 +299,7 @@ function AnalysisSection({kind, results, selected, archived, initialArchiveId, i
       <Empty>{tree?t('No live tree scans yet.'):images.some(image=>image.view==='close')?t('No fruit analysis has run for these images.'):t('Upload a close-view fruit image to start analysis.')}</Empty>
       {editable&&<Link className="button secondary" to={uploadPath}>{t("Open image uploads")}</Link>}
     </Panel>}
-    {editable&&selected?.analysis_status==='failed'&&<p className="result-action"><Link className="button secondary" to={uploadPath}>{tree?t('Retry from uploads'):t('Review Gemini settings and retry')}</Link></p>}
+    {editable&&selected&&['failed','partial'].includes(selected.analysis_status)&&<p className="result-action"><Link className="button secondary" to={uploadPath}>{tree?t('Retry from uploads'):t('Review Gemini settings and retry')}</Link></p>}
     {archived.length>0&&<details className="panel result-archive" open={initialArchiveId?true:undefined}
       onToggle={event=>{if(!event.currentTarget.open)setArchiveId('')}}>
       <summary>{tree?t('Previous attempts and demo results'):t('Previous fruit analysis attempts')} ({archived.length})</summary>
@@ -500,7 +501,7 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
     <div className="survey-upload">
     {locked&&<p className="callout">{detail.job?.active?t('Analysis is in progress.'):t('The survey is read-only in its current state.')} {detail.job?.active&&<Link to={'/surveys/'+s._id+'/progress'}>{t("View progress")}</Link>}</p>}
     {problem&&<p className="alert" role="alert">{problem}</p>}
-    {(busy||notice)&&<div className="callout" role="status">{notice||'Processing…'}{busy&&progress>0&&<progress max={1} value={progress}/>}</div>}
+    {(busy||notice)&&<div className="callout" role="status">{notice||'Processing…'}{busy&&progress>0&&<> <strong>{Math.round(progress*100)}%</strong><progress aria-label={t("Upload progress")} max={1} value={progress}/></>}</div>}
     <div className={treeEnabled&&fruitEnabled?'dashboard-grid':undefined}>{(['top','close'] as const).filter(view=>view==='top'?treeEnabled:fruitEnabled).map(view=>{
       const photos=s.images.filter(i=>i.view===view)
       const photoPage=view==='top'?topPage:closePage
@@ -512,7 +513,7 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
         </label>
         <div className="upload-list">{photoPage.items.map(item=><div className="upload-row" key={item._id}><Thumb survey={s._id} image={item}/><div><strong>{item.name}</strong><small>{prettyDate(item.captured_on)} · {Math.ceil(item.bytes/1024)} KB</small>
           <label className="check"><input type="checkbox" disabled={locked} checked={selected.includes(item._id)} onChange={e=>setSelected(v=>e.target.checked?[...v,item._id]:v.filter(x=>x!==item._id))}/> {t("Include in selection")}</label>
-          {attempted.get(item._id)?.analysis_status==='failed'&&<button className="text-button" disabled={busy||locked||(view==='top'&&treeUnavailable)} onClick={()=>void start(view,item._id)}>{t("Retry failed image")}</button>}</div>
+          {['failed','partial'].includes(attempted.get(item._id)?.analysis_status||'')&&<button className="text-button" disabled={busy||locked||(view==='top'&&treeUnavailable)} onClick={()=>void start(view,item._id)}>{t("Retry analysis")}</button>}</div>
           <button className="icon-button" aria-label={t('Remove ')+item.name} disabled={locked||busy||attempted.has(item._id)} onClick={()=>void remove(item)}><X size={17}/></button></div>)}</div>
         {photoPage.pager.total>10&&<Pager {...photoPage.pager}/>}
         <button className="button" disabled={busy||locked||!photos.length||(view==='top'&&treeUnavailable)} onClick={()=>void start(view)}>{view==='top'?t('Run tree count'):t('Analyze fruit images')}</button>
@@ -775,14 +776,6 @@ export function SurveyPage({user}: {user:User}) {
   const current=step||'results'
   const supervisor=user.role==='supervisor'
   const {data,error,reload}=useSurveyDetail(path,current)
-  const [clock,setClock]=useState(Date.now())
-  const activeProgress=current==='progress'&&Boolean(data?.job?.active)
-  useEffect(()=>{
-    if(!activeProgress)return
-    setClock(Date.now())
-    const timer=window.setInterval(()=>setClock(Date.now()),1000)
-    return ()=>window.clearInterval(timer)
-  },[activeProgress])
   const farmer=user.role==='farmer'
   const historyPage=useLocalPage(data?.survey.history||[],id||'')
   const destination=farmer?'/my-surveys':supervisor?'/history':'/reviews'
@@ -813,9 +806,9 @@ export function SurveyPage({user}: {user:User}) {
       t('Check the findings, add notes, and send the harvest request for approval.'):t('Review the survey results sent by the supervisor.'),
     decision:'Review the harvest request and record the decision.'}
   const tree=data.results.find(result=>result.kind==='tree'&&liveResult(result)&&result.analysis_status==='completed')
-  const percent=job?.total?Math.round(100*job.done/job.total):0
-  const started=job?.fruit_started_at||job?.created_at
-  const elapsed=started?Math.max(0,Math.floor((clock-new Date(started).getTime())/1000)):null
+  const treeEstimate=job?.kind==='tree'&&job.active
+  const fraction=treeEstimate?(job.tree_fraction??0):0
+  const percent=job?.total?Math.floor(100*(job.done+fraction)/job.total):0
   const review=(current==='review'&&!showReportSelection)||(current==='decision'&&!supervisor)
   return <>
     <Header title={titles[current]||titles.results} intro={descriptions[current]||descriptions.results} action={<Badge value={s.state}/>}/>
@@ -851,14 +844,16 @@ export function SurveyPage({user}: {user:User}) {
       {job.tree_provider&&<p>{t('Tree counting provider')} · {t(treeProviderNames[job.tree_provider])}</p>}
       {job.kind==='both'&&<p>{t(job.phase==='both'?'Analyze both modules':job.phase==='fruit'?'Fruit health':'Tree counting')}
         {job.tree_status&&<> · {t('Tree counting')}: {label(job.tree_status)}</>}{job.fruit_status&&<> · {t('Fruit health')}: {label(job.fruit_status)}</>}</p>}
-      {job.kind==='tree'?
-        job.active&&job.tree_stage&&treeStageLabels[job.tree_stage]&&<p role="status">{t(treeStageLabels[job.tree_stage])}</p>:
-        <div className="progress-ring" role="progressbar" aria-label={t("Analysis progress")} aria-valuenow={percent} style={{'--progress':percent+'%'} as CSSProperties}><span><strong>{percent}%</strong></span></div>}
-      <Badge value={job.status}/><p>{job.done} of {job.total} {t("processed ·")} {job.failed} failed</p>
-      {job.active&&job.kind!=='tree'&&<div role="status" className="muted">
-        <p>{t(job.fruit_stage||(job.status==='queued'?'Waiting for analysis worker':'Preparing fruit images'))}</p>
-        {job.fruit_model&&<p>{job.fruit_model}</p>}
-        {elapsed!==null&&<p>{t('Elapsed time')} · {Math.floor(elapsed/60)}m {elapsed%60}s</p>}
+      <div className="progress-ring" role="progressbar" aria-label={t(treeEstimate?'Estimated analysis progress':'Analysis progress')} aria-valuenow={percent} style={{'--progress':percent+'%'} as CSSProperties}><span><strong>{percent}%</strong></span></div>
+      {treeEstimate&&<p className="muted">{t('Estimated analysis progress')}</p>}
+      <Badge value={job.status}/><p>{job.done} of {job.total} {t("processed ?")} {job.failed} failed</p>
+      {job.active&&<div role="status" className="muted">
+        {job.status==='queued'?<p>{t('Waiting for analysis worker')}</p>:<>
+          {job.kind!=='fruit'&&job.tree_stage&&treeStageLabels[job.tree_stage]&&<p>{t(treeStageLabels[job.tree_stage])}</p>}
+          {job.tree_retry&&<p>{t('Gemini retry')} {job.tree_retry.attempt}/{job.tree_retry.attempts} ? {t('Retry delay')} {Math.ceil(job.tree_retry.delay)}s</p>}
+          {job.kind!=='tree'&&<p>{t(job.fruit_stage||'Preparing fruit images')}</p>}
+          {job.fruit_model&&<p>{job.fruit_model}</p>}
+        </>}
       </div>}
       {(!job.active||job.done>job.failed)&&<Link className="button" to={path+'/results'+(job.kind==='both'?'':'?view='+job.kind)}>{t("Open results")}</Link>}</div>:<Empty>{t("No analysis has been started.")} <Link to={path+'/upload'}>{t("Upload images")}</Link></Empty>}
     </Panel><Panel title={t("Survey Info")}><dl className="facts"><div><dt>{t("Area")}</dt><dd>{s.area_name}</dd></div><div><dt>{t("Section")}</dt><dd>{s.section}</dd></div>

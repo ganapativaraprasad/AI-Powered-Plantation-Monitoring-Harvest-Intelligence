@@ -14,6 +14,8 @@ from pydantic import ValidationError
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 PROMPT_DIRECTORY = Path(__file__).resolve().parent / "prompts"
 MAX_ATTEMPTS = 3
+OVERLOAD_ATTEMPTS = 4
+OVERLOAD_RETRY_SECONDS = 10
 TRANSIENT_HTTP = {408, 502, 503, 504}
 LOGGER = logging.getLogger(__name__)
 STAGES = {
@@ -29,12 +31,13 @@ def read_prompt(filename):
 
 
 class GeminiFailure(Exception):
-    def __init__(self, message: str, stop_batch: bool = False):
+    def __init__(self, message: str, stop_batch: bool = False, http_status: int | None = None):
         super().__init__(message)
         self.stop_batch = stop_batch
+        self.http_status = http_status
 
 
-def api_failure(error):
+def api_failure(error, attempts=MAX_ATTEMPTS):
     messages = {
         400: "Gemini rejected the request. Check the API key, model and input limits.",
         401: "Gemini rejected the API credentials.",
@@ -44,11 +47,11 @@ def api_failure(error):
     }
     if error.code in TRANSIENT_HTTP:
         return GeminiFailure(
-            f"Gemini is temporarily unavailable (HTTP {error.code}) after {MAX_ATTEMPTS} attempts. Try again shortly.",
+            f"Gemini is temporarily unavailable (HTTP {error.code}) after {attempts} attempts. Try again shortly.",
             stop_batch=True,
         )
     if error.code in messages:
-        return GeminiFailure(messages[error.code], stop_batch=True)
+        return GeminiFailure(messages[error.code], stop_batch=True, http_status=error.code)
     return GeminiFailure(f"Gemini returned HTTP {error.code}. Try again later.", stop_batch=True)
 
 
@@ -95,7 +98,9 @@ class GeminiAnalyzer:
         self._http_status = response.status_code
 
     def _request(self, operation, call):
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        for attempt in range(1, OVERLOAD_ATTEMPTS + 1):
+            attempts = MAX_ATTEMPTS
+            base_delay = 1
             self.requests += 1
             started = perf_counter()
             self._http_status = None
@@ -112,15 +117,18 @@ class GeminiAnalyzer:
                 return response
             except errors.APIError as error:
                 self._http_status = error.code
-                if error.code not in TRANSIENT_HTTP or attempt == MAX_ATTEMPTS:
+                if error.code == 503:
+                    attempts = OVERLOAD_ATTEMPTS
+                    base_delay = OVERLOAD_RETRY_SECONDS
+                if error.code not in TRANSIENT_HTTP or attempt >= attempts:
                     LOGGER.warning("Gemini %s failed with HTTP %s on attempt %d/%d",
-                                   operation, error.code, attempt, MAX_ATTEMPTS)
-                    raise api_failure(error) from None
+                                   operation, error.code, attempt, attempts)
+                    raise api_failure(error, attempt) from None
                 reason = f"returned HTTP {error.code}"
                 retry_after = retry_after_seconds(error.response)
             except (httpx2.TimeoutException, httpx2.ConnectError, TimeoutError):
                 entry["transport_error"] = True
-                if attempt == MAX_ATTEMPTS:
+                if attempt >= MAX_ATTEMPTS:
                     raise GeminiFailure(
                         f"Gemini request timed out or the network connection failed after {MAX_ATTEMPTS} attempts.",
                         stop_batch=True,
@@ -137,12 +145,14 @@ class GeminiAnalyzer:
                     entry["http_status"] = self._http_status
                     entry["seconds"] = round(perf_counter() - started, 6)
                     self.telemetry.requests.append(entry)
-            delay = max(2 ** (attempt - 1), retry_after)
+            delay = max(base_delay * 2 ** (attempt - 1), retry_after)
             LOGGER.warning("Gemini %s %s; retrying in %g s (attempt %d/%d)",
-                           operation, reason, delay, attempt + 1, MAX_ATTEMPTS)
+                           operation, reason, delay, attempt + 1, attempts)
             if self.on_retry is not None:
                 self.on_retry(f"Gemini {operation} {reason}. "
-                              f"Retrying in {delay:.1f} s (attempt {attempt + 1} of {MAX_ATTEMPTS}).")
+                              f"Retrying in {delay:.1f} s (attempt {attempt + 1} of {attempts}).")
+            if self.telemetry is not None:
+                self.telemetry.on_retry(delay, attempt + 1, attempts)
             waiting = perf_counter()
             sleep(delay)
             entry["retry_wait_seconds"] = round(perf_counter() - waiting, 6)

@@ -159,6 +159,36 @@ class V5Tests(unittest.TestCase):
         self.assertEqual(final["trees"][0]["crown_center_2d"], [210, 210])
         self.assertEqual(requests.call_count, 7)
 
+    def test_survey_overview_keeps_count_and_resumes_after_verification_quota(self):
+        from backend.app.tree_counting import GeminiBatchAdapter
+
+        image = io.BytesIO()
+        Image.new("RGB", (256, 256), "green").save(image, format="JPEG")
+        content = image.getvalue()
+        metadata = {"_id": "image", "name": "sample.jpg", "digest": sha256(content).hexdigest()}
+        checkpoints = ScanCheckpoints()
+        with patch("backend.tree_count.gemini.genai.Client") as client:
+            requests = client.return_value.models.generate_content
+            requests.side_effect = [
+                response(crowns=[crown([100, 100, 500, 500], [210, 210])]),
+                response(labels=[label(1, "other_palm", True)]),
+                errors.ClientError(429, {"message": "private provider detail"}),
+                response(decisions=[{"id": 1, "species": "coconut"}]),
+            ]
+            batch = TreeBatch("fixture", checkpoints, scan_mode="overview")
+            self.addCleanup(batch.close)
+            adapter = GeminiBatchAdapter(batch)
+            provisional = adapter.analyze("survey", metadata, content, actor_id="actor")
+            self.assertEqual((provisional.analysis_status, provisional.total_tree_count), ("partial", 1))
+            self.assertIsNotNone(provisional.annotation_jpeg)
+            self.assertIn("quota", provisional.overview_review["error"])
+            self.assertEqual(requests.call_count, 3)
+
+            final = adapter.analyze("survey", metadata, content, actor_id="actor")
+            self.assertEqual(final.analysis_status, "completed")
+            self.assertEqual(final.tree_counts_by_type["coconut"], 1)
+            self.assertEqual(requests.call_count, 4)
+
     def test_crown_existence_and_label_are_independent(self):
         analyzer = fixture_analyzer()
         requests = analyzer.client.models.generate_content
@@ -203,10 +233,19 @@ class V5Tests(unittest.TestCase):
             self.assertEqual(analyzer.analyze(b"fixture").trees, [])
             with self.assertRaisesRegex(GeminiFailure, "quota") as failure:
                 analyzer.analyze(b"fixture")
-        self.assertEqual(backoff.call_args_list, [call(1), call(7)])
+        self.assertEqual(backoff.call_args_list, [call(10), call(20)])
         self.assertTrue(failure.exception.stop_batch)
         self.assertNotIn("private response", str(failure.exception))
         self.assertNotIn("private response", "\n".join(logs.output))
+
+    def test_service_overload_retries_longer_without_retrying_quota(self):
+        analyzer = fixture_analyzer()
+        generate = analyzer.client.models.generate_content
+        generate.side_effect = [errors.ServerError(503, {"message": "busy"}) for _ in range(3)] + [response(crowns=[])]
+        with patch("backend.tree_count.gemini.sleep") as backoff:
+            self.assertEqual(analyzer.analyze(b"fixture").trees, [])
+        self.assertEqual(backoff.call_args_list, [call(10), call(20), call(40)])
+        self.assertEqual(generate.call_count, 4)
 
     def test_jpeg_optimization_preserves_bytes_and_source(self):
         for size in ((400, 300), (2048, 200), (2049, 1025)):

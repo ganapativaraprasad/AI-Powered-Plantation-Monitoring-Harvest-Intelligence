@@ -275,7 +275,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(result["source"], "provider")
         record = result["record"]
         self.assertFalse(record["is_mock"])
-        self.assertEqual(record["prompt_version"], "v6")
+        self.assertEqual(record["prompt_version"], "v5")
         self.assertEqual(record["total_tree_count"], 2)
         self.assertEqual(record["tree_counts_by_type"]["oil_palm"], 1)
         self.assertEqual(record["tree_counts_by_type"]["coconut"], 1)
@@ -440,20 +440,22 @@ class WorkflowTests(unittest.TestCase):
             generate.side_effect = [
                 gemini_response(crowns=[crown([0, 0, 500, 500], [200, 200])]),
                 gemini_response(labels=[label(1, "other_palm", True)]),
-                SimpleNamespace(candidates=[]),
-                gemini_response(crowns=[]),
+                errors.ClientError(429, {"message": "private provider detail"}),
             ]
             first = self.client.post(route, headers=headers, json=selection)
             self.assertEqual(first.status_code, 202, first.text)
             self.assertEqual(self.wait_job(first.json()["_id"], headers)["status"], "partial")
             gemini.assert_called_once()
             gemini.return_value.close.assert_called_once()
-            self.assertEqual(generate.call_count, 4)
-            failed = self.app.state.db.results.find_one({"image_ids": ids[0], "analysis_status": "failed"})
+            self.assertEqual(generate.call_count, 3)
+            failed = self.app.state.db.results.find_one({"image_ids": ids[0], "analysis_status": "partial"})
             self.assertIsNotNone(failed)
             retry = {"survey_id": survey_id, "image_ids": ids[:1], "retry_result_id": failed["_id"]}
             self.assertEqual(failed["performance"]["api_request_count"], 3)
-            self.assertNotIn("annotation_generation", failed["performance"]["durations_seconds"])
+            self.assertEqual(failed["record"]["total_tree_count"], 1)
+            self.assertIn("quota", failed["error"])
+            self.assertIsNotNone(failed["record"]["annotated_image_url"])
+            self.assertEqual(self.app.state.db.results.find_one({"image_ids": ids[1]})["analysis_status"], "failed")
 
             entered, release = Event(), Event()
 
@@ -474,6 +476,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertTrue(entered.wait(5))
                 status = self.client.get("/api/v1/jobs/" + second_id, headers=headers).json()
                 self.assertEqual(status["tree_stage"], "ambiguous species verification")
+                self.assertEqual(status["tree_fraction"], .8)
                 self.assertEqual(self.client.post(route, headers=headers, json=retry).status_code, 409)
             finally:
                 release.set()
