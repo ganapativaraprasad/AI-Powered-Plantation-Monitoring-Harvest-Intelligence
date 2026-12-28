@@ -1,6 +1,7 @@
 """Durable job records and a bounded, in-process analysis worker."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
+from io import BytesIO
 from time import perf_counter
 from typing import Literal
 from uuid import uuid4
@@ -545,18 +546,50 @@ def tree_result(ident: str, request: Request, user=Depends(user_required)):
     return result_for(request, ident, "tree", user)
 
 
+def redraw_gemini_annotation(request, row, user):
+    from backend.tree_count.pipeline import ANNOTATION_STYLE_VERSION, InvalidImage, annotate, open_image
+    from backend.tree_count.schema import TreeDetectionWithCrownCenter
+
+    record = row.get("record", {})
+    if (row.get("tree_provider") != "gemini" or not record.get("annotated_image_url")
+            or record.get("annotation_style_version") == ANNOTATION_STYLE_VERSION
+            or "trees" not in record or len(row["image_ids"]) != 1):
+        return None
+
+    survey = get_survey(request.app.state.db, row["survey_id"], user)
+    try:
+        image = stored_image(survey, row["image_ids"][0])
+        with request.app.state.bucket.open_download_stream(ObjectId(image["grid_id"])) as file:
+            original = open_image(BytesIO(file.read()))
+        trees = [
+            TreeDetectionWithCrownCenter.model_validate({
+                **{key: value for key, value in tree.items() if key not in {"id", "box_px"}},
+                "crown_center_2d": tree.get("crown_center_2d"),
+            })
+            for tree in record["trees"]
+        ]
+        _, jpeg = annotate(original, trees)
+        return jpeg.tobytes()
+    except (HTTPException, NoFile, InvalidImage, ValueError):
+        # Older records can be missing the original upload or detection metadata.
+        return None
+
+
 @router.get("/tree-count/results/{ident}/annotation", response_class=Response, responses={
     200: {"content": {"image/jpeg": {"schema": {"type": "string", "format": "binary"}}}},
 })
 def tree_annotation(ident: str, request: Request, user=Depends(user_required)):
-    result_for(request, ident, "tree", user)
-    try:
-        with request.app.state.bucket.open_download_stream(ident) as file:
-            return Response(file.read(), media_type="image/jpeg", headers={
-                "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-            })
-    except NoFile:
-        raise HTTPException(404, "Annotation not found.") from None
+    row = result_for(request, ident, "tree", user)
+    jpeg = redraw_gemini_annotation(request, row, user)
+    if jpeg is None:
+        try:
+            with request.app.state.bucket.open_download_stream(ident) as file:
+                jpeg = file.read()
+        except NoFile:
+            raise HTTPException(404, "Annotation not found.") from None
+    return Response(jpeg, media_type="image/jpeg", headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    })
 
 
 def list_results(request, survey, user, kind, offset, limit):

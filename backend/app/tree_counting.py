@@ -25,6 +25,7 @@ class GeminiTreeResult(TreeResult):
     partial_tree_count: int
     uncertain_detection_count: int
     duplicate_tree_count: int
+    annotation_style_version: int
     scan_regions: int = 1
     tree_scope: str = "all"
     verification_enabled: bool = True
@@ -120,6 +121,7 @@ class GeminiBatchAdapter:
         self._batch.committed()
 
     def analyze(self, survey_id: str, image: dict, content: bytes, **kwargs) -> TreeResult:
+        from backend.tree_count.pipeline import ANNOTATION_STYLE_VERSION
         from backend.tree_count.schema import Species
 
         prediction, annotation = self._batch.predict(survey_id, image, content, **kwargs)
@@ -144,6 +146,7 @@ class GeminiBatchAdapter:
             verification_model=self._batch.verification_model,
             trees=prediction["trees"],
             annotation_jpeg=annotation,
+            annotation_style_version=ANNOTATION_STYLE_VERSION,
             is_mock=False,
         )
 
