@@ -13,7 +13,7 @@ from typing import Literal
 from .auth import role, user_required
 from .database import now
 from .harvests import Completion, actual_values, local_today
-from .ownership import capture_allowed, context, farm_record, organization, organization_scope, staff
+from .ownership import assigned_farms, capture_allowed, context, farm_record, organization, organization_scope, staff
 
 router = APIRouter(tags=["Survey workflow"])
 EDITABLE = {"draft", "recheck"}
@@ -39,11 +39,14 @@ class Decision(BaseModel):
     completion: Completion | None = None
 
 
-def scope(user):
+def scope(user, db):
     org = organization_scope(user)
     if user["role"] == "farmer":
         return {**org, "farmer_id": user["_id"], "farm_id": {"$type": "string"}}
     staff(user)
+    if user["role"] == "supervisor":
+        return {**org, "$and": [{"$or": [{"farm_id": {"$in": assigned_farms(db, user)}},
+            {"farm_id": None, "supervisor_id": user["_id"]}]}]}
     return {**org, "$and": [{"$or": [{user["role"] + "_id": user["_id"]}, {"farm_id": {"$type": "string"}}]}]}
 
 
@@ -63,7 +66,7 @@ def survey_notice(db, row, state, recipients, report_kind=None):
 
 
 def get_survey(db, ident, user):
-    row = db.surveys.find_one({"_id": ident, **scope(user)})
+    row = db.surveys.find_one({"_id": ident, **scope(user, db)})
     if not row:
         raise HTTPException(404, "Survey not found in your assigned areas.")
     return row
@@ -122,7 +125,7 @@ def areas(request: Request, user=Depends(user_required)):
 @router.get("/overview")
 def overview(request: Request, survey_date: date, user=Depends(user_required)):
     db = request.app.state.db
-    assignment = scope(user)
+    assignment = scope(user, db)
     surveys = db.surveys
     latest = list(surveys.aggregate([
         {"$match": assignment},
@@ -183,7 +186,7 @@ def overview(request: Request, survey_date: date, user=Depends(user_required)):
 def surveys(request: Request, state: str | None = None, area: str | None = None, supervisor: str | None = None,
             farmer_id: str | None = None, farm_id: str | None = None,
             for_upload: bool = False, for_review: bool = False, q: str | None = Query(None, max_length=100), offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100), user=Depends(user_required)):
-    query = scope(user)
+    query = scope(user, request.app.state.db)
     if for_upload:
         staff(user, "supervisor")
         if not farmer_id or not farm_id:
@@ -239,6 +242,8 @@ def create(data: NewSurvey, request: Request, user=Depends(user_required)):
     if data.area_id:
         raise HTTPException(422, "Select a registered farm for this survey.")
     farm, farmer = active_destination(db, data.farm_id, data.farmer_id, user)
+    if user["role"] == "supervisor" and farm["supervisor_id"] != user["_id"]:
+        raise HTTPException(403, "This farm is assigned to another supervisor.")
     section = next((item for item in farm["sections"] if item["_id"] == data.section_id and item["status"] == "active"), None)
     if data.section_id and not section:
         raise HTTPException(422, "Choose a section from this farm.")
@@ -464,14 +469,23 @@ def decision(ident: str, data: Decision, request: Request, user=Depends(user_req
 
 @router.get("/notifications")
 def notifications(request: Request, user=Depends(user_required)):
-    return list(request.app.state.db.notifications.find({"user_id": user["_id"]}).sort("created_at", -1).limit(50))
+    db = request.app.state.db
+    return list(db.notifications.find(notice_scope(db, user)).sort("created_at", -1).limit(50))
+
+
+def notice_scope(db, user):
+    query = {"user_id": user["_id"]}
+    if user["role"] == "supervisor":
+        query["$or"] = [{"survey_id": {"$in": db.surveys.distinct("_id", scope(user, db))}},
+                         {"survey_id": None, "farm_id": None}]
+    return query
 
 
 @router.get("/notifications/page")
 def notification_page(request: Request, offset: int = Query(0, ge=0),
                       limit: int = Query(10, ge=1, le=100), user=Depends(user_required)):
     store = request.app.state.db.notifications
-    query = {"user_id": user["_id"]}
+    query = notice_scope(request.app.state.db, user)
     return {"items": list(store.find(query).sort([("created_at", -1), ("_id", 1)]).skip(offset).limit(limit)),
             "total": store.count_documents(query)}
 
@@ -479,5 +493,5 @@ def notification_page(request: Request, offset: int = Query(0, ge=0),
 @router.patch("/notifications/{ident}", status_code=204)
 def read_notice(ident: str, request: Request, user=Depends(user_required)):
     if not request.app.state.db.notifications.update_one(
-            {"_id": ident, "user_id": user["_id"]}, {"$set": {"read": True}}).matched_count:
+            {"_id": ident, **notice_scope(request.app.state.db, user)}, {"$set": {"read": True}}).matched_count:
         raise HTTPException(404, "Notification not found.")

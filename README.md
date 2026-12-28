@@ -73,6 +73,14 @@ Open [Plantation Intelligence](http://127.0.0.1:5173/). Use `127.0.0.1` for both
 
 ## Demo login credentials
 
+For the administration workspace, create the demo administrator once from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.app.seed --admin-only
+```
+
+Sign in as `admin` (or `admin@plantation.local`) with the demo password `12345`. This command is development-only, creates the account if absent, and does not reset existing demo records or passwords. Administrators can create manager and supervisor accounts. Managers can create supervisors assigned to them and allocate their own registered farms. Farm reassignment preserves historical survey ownership and requires outstanding surveys to be resolved first.
+
 Use these accounts in local development after running the seed command.
 
 | Role | Username | Email | Password |

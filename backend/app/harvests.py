@@ -12,7 +12,7 @@ from pymongo.errors import DuplicateKeyError
 
 from .auth import user_required
 from .database import now
-from .ownership import context, farm_record, farmer_record, organization_scope, staff
+from .ownership import assigned_farms, context, farm_record, farmer_record, organization_scope, staff
 
 router = APIRouter(tags=["Harvest history"])
 
@@ -107,6 +107,9 @@ def list_harvests(farmer_id: str, request: Request, farm_id: str | None = None, 
         farm_record(db, farm_id, user, farmer_id)
     today = local_today(request)
     rows = history_rows(db, farmer, farm_id)
+    if user["role"] == "supervisor":
+        allowed_farms = set(assigned_farms(db, user))
+        rows = [row for row in rows if row.get("farm_id") in allowed_farms]
     metrics = attach_intervals(rows, today)
     farm_rows = defaultdict(list)
     for row in rows:

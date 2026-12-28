@@ -567,7 +567,7 @@ def metrics(request: Request, field: str = "research_classification", user=Depen
     if field not in LABELS:
         raise HTTPException(422, "Unknown evaluation task.")
     db = request.app.state.db
-    surveys = [x["_id"] for x in db.surveys.find(scope(user), {"_id": 1})]
+    surveys = [x["_id"] for x in db.surveys.find(scope(user, db), {"_id": 1})]
     labels = {}
     dates = {}
     for row in db.labels.find({"survey_id": {"$in": surveys}}):

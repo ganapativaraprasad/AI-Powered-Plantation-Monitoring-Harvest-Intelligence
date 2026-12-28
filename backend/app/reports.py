@@ -183,7 +183,7 @@ def list_reports(request: Request, kind: ReportKind | None = None,
                  farm_id: str | None = None, q: str = Query("", max_length=100),
                  offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100),
                  user=Depends(user_required)):
-    query = scope(user)
+    query = scope(user, request.app.state.db)
     query["reports"] = {"$type": "object"}
     if user["role"] == "manager":
         query["manager_id"] = user["_id"]
