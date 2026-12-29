@@ -18,10 +18,14 @@ class TreeCounter(GeminiAnalyzer):
 
     def __init__(self, *, api_key, model=DEFAULT_MODEL,
                  palms_only=False, prompt_version=DEFAULT_PROMPT_VERSION, on_retry=None,
-                 verify=True, verification_model=None, interactive=False, fallback_model=None):
+                 verify=True, verification_model=None, preferred_verifier=None,
+                 request_limiter=None, request_limits=None, interactive=False, fallback_model=None):
         if prompt_version not in PROMPT_VERSIONS:
             raise ValueError(f"Unknown tree prompt version: {prompt_version}")
-        super().__init__(model, api_key, on_retry=on_retry, verification_model=verification_model if verify else None,
+        super().__init__(model, api_key, on_retry=on_retry,
+                         verification_model=verification_model if verify else None,
+                         preferred_verifier=preferred_verifier if verify else None,
+                         request_limiter=request_limiter, request_limits=request_limits,
                          interactive=interactive, fallback_model=fallback_model)
         self.verify = verify
         self.palms_only = palms_only
@@ -48,6 +52,7 @@ class TreeCounter(GeminiAnalyzer):
         if scan is None:
             scan = ImageScan()
         self.telemetry = telemetry
+        self._preferred_verifier_used = False
         self.active_model = self.model
         self.serving_models = scan.serving_models
         try:

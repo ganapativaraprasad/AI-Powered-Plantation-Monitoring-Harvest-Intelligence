@@ -377,6 +377,11 @@ td strong { font-weight: 650; }
 .form { display: grid; gap: var(--space-3); }
 .form.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .form .button { justify-self: start; }
+.password-field { display: grid; gap: var(--space-1); min-width: 0; }
+.password-control { position: relative; }
+.password-control input:not([type="checkbox"], [type="radio"], [type="file"]) { padding-inline-end: 2.75rem; }
+.password-control .icon-button { position: absolute; inset-inline-end: .25rem; top: 50%; transform: translateY(-50%); }
+.field-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
 .gemini-access-button { align-self: end; }
 .gemini-access-status { grid-column: 1 / -1; }
 label, .value-help {
@@ -678,11 +683,7 @@ pre { background: var(--surface-muted); padding: var(--space-3); border-radius: 
 .login-card h1 + p { margin: var(--space-1) 0 var(--space-4); color: var(--sub); }
 .login-card h1 + .form { margin-top: var(--space-4); }
 .login-card input { min-height: 2.5rem; }
-.login-password { display: grid; gap: var(--space-1); }
-.login-password-field { position: relative; }
-.login-password-field input { width: 100%; padding-inline-end: 3rem; }
-.login-password-field input::-ms-reveal { display: none; }
-.login-password-field button { position: absolute; inset-inline-end: .25rem; top: 50%; transform: translateY(-50%); }
+.password-control input::-ms-reveal { display: none; }
 .login-side { background: var(--navy); color: var(--white); padding: clamp(2rem, 6vw, 5rem); display: grid; align-content: center; justify-items: start; gap: var(--space-3); }
 .login-side h2 { font-size: clamp(1.5rem, 2.5vw, 2.25rem); line-height: 1.25; color: var(--white); }
 .login-side p { max-width: 35ch; color: #dce9f6; }

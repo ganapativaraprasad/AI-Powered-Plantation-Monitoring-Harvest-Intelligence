@@ -2,7 +2,7 @@ import { lazy, Suspense, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, errorMessage, type User } from '../api'
 import { t } from '../language'
-import { Badge, Empty, Header, LinkButton, Panel, Pending, RecordDialog, prettyDate, Thumb, today, useData } from '../shared'
+import { Badge, EditDialog, EditHistory, Empty, Header, LinkButton, Panel, Pending, RecordDialog, prettyDate, Thumb, today, useData } from '../shared'
 import type { Job, Notice, Result, Survey } from '../types'
 import { Field, FormActions, useDirtyForm, useObjectPhoto } from './Directory'
 import { Harvests } from './Harvests'
@@ -23,31 +23,48 @@ export function FarmPage({user}:{user:User}) {
   const tabs=[['Farm Details',''],['Sections','/sections'],['Surveys','/surveys'],['Images','/images'],['AI Analysis','/analysis'],['Harvests','/harvests']]
   return <>
     <Bread items={mine? [['My Farms','/my-farms'],[farm._id]] : [['Farmers','/farmers'],[farm.farmer_id,'/farmers/'+farm.farmer_id],['Farms','/farmers/'+farm.farmer_id+'/farms'],[farm._id]]}/>
-    <div className="registry-object"><div><h1>{farm.name}</h1><p>{farm._id} · {farm.farmer_name} ({farm.farmer_id}) · {farm.village}, {farm.district} · {fmt(farm.land_area)} {t(farm.land_unit)}</p></div><Badge value={farm.status}/></div>
+    <div className="registry-object"><div><h1>{farm.name}</h1><p>{farm._id} · {farm.farmer_name} ({farm.farmer_id}) · {farm.village}, {farm.district} · {fmt(farm.land_area)} {t(farm.land_unit)}</p></div><Badge value={farm.status}/>
+      {user.role==='supervisor'&&<Link className="button secondary" to={path+'/edit'}>{t('Edit Farm')}</Link>}</div>
     <Indicators items={ [['Latest Verified Oil Palm Count',fmt(summary.verified_count?.count)],['Last Survey Date',prettyDate(summary.last_survey_date)],['Last Actual Harvest Date',prettyDate(summary.last_actual_date)]] }/>
     <nav className="tabs workflow-tabs" aria-label={t('Farm profile')}>{tabs.map(([label,slug])=><Link key={label} className={location.pathname===path+slug?'active':''} aria-current={location.pathname===path+slug?'page':undefined} to={path+slug}>{t(label)}</Link>)}</nav>
-    {tab==='surveys'?<FarmSurveys farm={farm} user={user}/>:tab==='sections'?<Sections farm={farm}/>:tab==='images'?<Images farm={farm}/>:
+    {tab==='surveys'?<FarmSurveys farm={farm} user={user}/>:tab==='sections'?<Sections farm={farm} canEdit={user.role==='supervisor'} onChanged={reload}/>:tab==='images'?<Images farm={farm}/>:
       tab==='analysis'?<Analysis farm={farm} user={user} onVerified={reload}/>:tab==='harvests'?<Harvests farmId={farm._id} farmerId={farm.farmer_id} user={user} onChanged={reload}/>:
       <>{mine&&<Suspense fallback={<Pending/>}><FarmLandMap farm={farm}/></Suspense>}
       <Panel title="Farm Details"><Facts items={ [['Farm ID',farm._id],['Farmer ID',farm.farmer_id],['Farm Name',farm.name],['State',farm.state],['District',farm.district],['Mandal',farm.mandal],['Village',farm.village],
         ['Land Area',fmt(farm.land_area)+' '+t(farm.land_unit)],['Crop Type',t(farm.crop_type)],['Plantation Type',t(farm.plantation_type==='oil_palm'?'Oil Palm':'Mixed Plantation')],
-        ['Planting date or year',farm.planted||'—'],['Estimated Tree Count',fmt(farm.estimated_count)],['Latitude',farm.latitude],['Longitude',farm.longitude],['Farm Description',farm.description||'—']] }/></Panel></>}
+        ['Planting date or year',farm.planted||'—'],['Estimated Tree Count',fmt(farm.estimated_count)],['Latitude',farm.latitude],['Longitude',farm.longitude],['Farm Description',farm.description||'—']] }/></Panel>
+      <EditHistory entries={farm.edit_history}/></>}
   </>
 }
 
-function Sections({farm}:{farm:Farm}) {
+function Sections({farm,canEdit,onChanged}:{farm:Farm;canEdit:boolean;onChanged:()=>void}) {
   const controls=useTable('/farms/'+farm._id+'/sections')
   const {data,error,reload}=useData<Page<Section>>(controls.url)
   const [section,setSection]=useState<Section>()
+  const [editing,setEditing]=useState<{section:Section;version:number}>()
+  const edit=(row:Section)=>setEditing({section:row,version:farm.metadata_version??0})
   const area=(row:Section)=>row.area?fmt(row.area)+' '+t(farm.land_unit):'—'
   return <Panel title="Sections">{error||!data?<Pending error={error} retry={reload}/>:<>
     <Table items={data.items} onOpenRow={setSection} columns={ [{label:'Section ID',value:r=>r._id},
       {label:'Section Name',value:r=><button type="button" className="text-button" onClick={()=>setSection(r)}>{r.name}</button>},
-      {label:'Section Area',numeric:true,value:area},{label:'Status',value:r=><Badge value={r.status}/>} ] }/>
+      {label:'Section Area',numeric:true,value:area},{label:'Status',value:r=><Badge value={r.status}/>},
+      ...(canEdit?[{label:'Actions',value:(row:Section)=><button type="button" className="button secondary" onClick={()=>edit(row)}>{t('Edit Section')}</button>}]:[]),
+    ] }/>
     <Pager total={data.total} offset={controls.offset} limit={controls.limit} change={controls.turn}/>
   </>}{section&&<RecordDialog title={section.name} onClose={()=>setSection(undefined)}>
     <Facts items={ [['Section ID',section._id],['Farm',farm.name],['Section Area',area(section)],['Status',<Badge value={section.status}/>]] }/>
-  </RecordDialog>}</Panel>
+    {canEdit&&<button type="button" className="button secondary" onClick={()=>{edit(section);setSection(undefined)}}>{t('Edit Section')}</button>}
+  </RecordDialog>}
+  {editing&&<EditDialog key={editing.section._id} title={t('Edit Section')+' · '+editing.section.name} onClose={()=>setEditing(undefined)} onSave={async fields=>{
+    const sectionArea=fields.get('area')
+    await api.patch('/farms/'+farm._id+'/sections/'+editing.section._id,{name:fields.get('name'),area:sectionArea?Number(sectionArea):null,
+      status:fields.get('status'),expected_version:editing.version})
+    reload();onChanged()
+  }}><div className="filter-grid">
+    <Field label="Section Name" name="name" required maxLength={100} defaultValue={editing.section.name}/>
+    <Field label="Section Area" name="area" type="number" min="0.001" step="any" defaultValue={editing.section.area==null?'':String(editing.section.area)}/>
+    <Field label="Status" name="status" options={[['active','Active'],['inactive','Inactive']]} defaultValue={editing.section.status}/>
+  </div></EditDialog>}</Panel>
 }
 
 const surveyStates:[string,string][]=[['draft','Draft'],['supervisor_review','Supervisor review'],['submitted','Submitted'],['recheck','Recheck'],['approved','Approved'],['rejected','Rejected']]
@@ -63,6 +80,10 @@ export function FarmSurveys({farm,user}:{farm?:Farm;user:User}) {
     <FilterBar controls={controls}>
       <FilterInput label="Survey ID" name={farm?'_id':'q'} values={controls.draft} change={controls.setDraft}/>
       <FilterInput label="Review Status" name="state" values={controls.draft} change={controls.setDraft} options={surveyStates}/>
+      <FilterInput label="Survey date from" name="survey_from" type="date" values={controls.draft} change={controls.setDraft}/>
+      <FilterInput label="Survey date to" name="survey_to" type="date" values={controls.draft} change={controls.setDraft}/>
+      <FilterInput label="Analysis module" name="analysis_mode" values={controls.draft} change={controls.setDraft}
+        options={[['tree','Tree counting'],['fruit','Fruit health'],['both','Tree counting and fruit health']]}/>
     </FilterBar>
     <Panel title="Surveys">{error||!data?<Pending error={error} retry={reload}/>:<>
       <Table items={data.items} onSort={farm?controls.order:undefined} sort={controls.sort} direction={controls.direction} rowTo={surveyPath} columns={ [
@@ -70,7 +91,11 @@ export function FarmSurveys({farm,user}:{farm?:Farm;user:User}) {
         {label:'Farm',value:r=>r.area_name},{label:'Section',value:r=>r.section||'—'},{label:'Survey Date',key:'survey_date',value:r=>prettyDate(r.survey_date)},
         {label:'Created By',value:r=>r.created_by_name||r.supervisor_name},{label:'Number of Images',numeric:true,value:r=>r.image_count??r.images.length},
         {label:'Analysis Status',value:r=>r.analysis_status?<Badge value={r.analysis_status}/>:'—'},
-        {label:'Review Status',key:'state',value:r=><Badge value={r.state}/>},{label:'Actions',value:r=><Link to={surveyPath(r)}>{t('View Survey')}</Link>},
+        {label:'Review Status',key:'state',value:r=><Badge value={r.state}/>},{label:'Actions',value:r=><div className="actions">
+          <Link to={surveyPath(r)}>{t('View Survey')}</Link>
+          {['draft','recheck'].includes(r.state)&&((user.role==='farmer'&&r.created_by===user._id)||(user.role==='supervisor'&&r.supervisor_id===user._id&&r.author_role!=='farmer'))&&
+            <Link to={'/surveys/'+r._id+'/upload?edit=survey'}>{t('Edit Survey')}</Link>}
+        </div>},
       ] }/><Pager total={data.total} offset={controls.offset} limit={controls.limit} change={controls.turn}/>
     </>}</Panel>
   </>

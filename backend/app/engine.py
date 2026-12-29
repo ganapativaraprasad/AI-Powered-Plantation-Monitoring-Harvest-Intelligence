@@ -75,7 +75,7 @@ class FruitEngine:
     def validate(self, content, name):
         return validate_upload(content, name, self.settings())
 
-    def analyze(self, images, config, capture_date, progress=None):
+    def analyze(self, images, config, capture_date, progress=None, *, stop=None):
         settings = self.settings()
         options = AnalysisOptions(config.model or settings.model, config.profile, config.thinking, config.media,
                                   crop_mode=config.crop_mode, roi=config.roi, verify=config.verify,
@@ -90,7 +90,7 @@ class FruitEngine:
         catalog = tuple(reference_catalog(settings)) if options.customization != STANDARD and options.auto_references else ()
         task = Task(Target(tuple(images)), options, harvest_context=context,
                     analysis_mode=config.mode, reference_catalog=catalog, progress=progress)
-        return analyze(task, settings, Event()).as_record()
+        return analyze(task, settings, stop if stop is not None else Event()).as_record()
 
 
 class StoredEvaluation:

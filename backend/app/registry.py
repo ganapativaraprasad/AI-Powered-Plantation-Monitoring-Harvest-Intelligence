@@ -11,12 +11,14 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError, OperationFailure
 
 from .auth import user_required
 from .database import now
 from .harvests import harvest_metrics, history_rows, local_today
-from .ownership import assigned_farms, farmer_record, farmer_scope, farm_record, farm_scope, organization, organization_scope, staff
+from .ownership import (assigned_farms, edit_history, farmer_record, farmer_scope, farm_record, farm_scope,
+                        organization, organization_scope, record_version, staff)
 
 router = APIRouter(tags=["Farmer registry"])
 LOCATIONS = ("state", "district", "mandal", "village")
@@ -36,14 +38,13 @@ class Location(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
-class FarmerInput(Location):
+class FarmerContact(Location):
     name: str = Field(min_length=1, max_length=150)
     mobile: str = Field(min_length=10, max_length=24)
     email: str = Field("", max_length=254)
     language: Literal["en", "te"] = "en"
     address: str = Field("", max_length=1000)
     postal_code: str = Field("", max_length=20)
-    status: Literal["active", "inactive"] = "active"
 
     @field_validator("mobile")
     @classmethod
@@ -60,13 +61,27 @@ class FarmerInput(Location):
         return value.lower()
 
 
+class FarmerInput(FarmerContact):
+    status: Literal["active", "inactive"] = "active"
+
+
+class FarmerEdit(FarmerContact):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=0)
+
+
 class SectionInput(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     area: float | None = Field(None, gt=0, le=1e9, allow_inf_nan=False)
     status: Literal["active", "inactive"] = "active"
 
 
-class FarmInput(Location):
+class SectionEdit(SectionInput):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    expected_version: int = Field(ge=0)
+
+
+class FarmDetails(Location):
     name: str = Field(min_length=1, max_length=150)
     land_area: float = Field(gt=0, le=1e9, allow_inf_nan=False)
     land_unit: Literal["acres", "hectares"]
@@ -78,8 +93,6 @@ class FarmInput(Location):
     longitude: float | None = Field(None, ge=-180, le=180)
     description: str = Field("", max_length=2000)
     status: Literal["active", "inactive"] = "active"
-    manager_id: str | None = None
-    sections: list[SectionInput] = Field(default_factory=list, max_length=50)
 
     @field_validator("planted")
     @classmethod
@@ -87,6 +100,16 @@ class FarmInput(Location):
         if value:
             date(int(value), 1, 1) if len(value) == 4 else date.fromisoformat(value)
         return value
+
+
+class FarmInput(FarmDetails):
+    manager_id: str | None = None
+    sections: list[SectionInput] = Field(default_factory=list, max_length=50)
+
+
+class FarmEdit(FarmDetails):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=0)
 
 
 class FarmerRecord(BaseModel):
@@ -223,11 +246,8 @@ def create_farmer(data: FarmerInput, request: Request, user=Depends(user_require
     ident = id_code("FRM")
     org = organization(user)
     stamp = now()
-    key = "".join(ch for ch in data.mobile if ch.isdigit())
-    if len(key) == 12 and key.startswith("91"):
-        key = key[2:]
     db = request.app.state.db
-    row = {"_id": ident, **data.model_dump(), "organization_id": org, "mobile_key": key, "user_id": ident,
+    row = {"_id": ident, **data.model_dump(), "organization_id": org, "mobile_key": mobile_key(data.mobile), "user_id": ident,
            "registered_by": user["_id"], "registered_name": user["name"], "registered_at": stamp,
            "registered_date": local_today(request).isoformat(), "updated_at": stamp, "updated_by": user["name"]}
     try:
@@ -236,6 +256,51 @@ def create_farmer(data: FarmerInput, request: Request, user=Depends(user_require
         raise HTTPException(409, "This mobile number or email is already registered.") from None
     row.pop("mobile_key")
     return row
+
+
+def mobile_key(mobile):
+    key = "".join(ch for ch in mobile if ch.isdigit())
+    return key[2:] if len(key) == 12 and key.startswith("91") else key
+
+
+def can_edit_farmer(row, user):
+    return ((user["role"] == "farmer" and row["user_id"] == user["_id"])
+            or (user["role"] == "supervisor" and row.get("registered_by") == user["_id"]))
+
+
+def edit_record(store, row, selector, data, version_field, action, user, *, derived=None):
+    version = record_version(row, version_field, data.expected_version)
+    updates = data.model_dump(exclude={"expected_version"})
+    changes = sorted(key for key, value in updates.items() if value != row.get(key))
+    if not changes:
+        return row
+    stamp = now()
+    changeset = {key: updates[key] for key in changes}
+    updated = store.find_one_and_update({**selector, "_id": row["_id"], version_field: version}, {
+        "$set": {**changeset, **(derived or {}), "updated_at": stamp, "updated_by": user["name"]},
+        "$inc": {version_field: 1},
+        "$push": {"history": {"action": action, "at": stamp, "user_id": user["_id"],
+                              "user_name": user["name"], "fields": changes}},
+    }, return_document=ReturnDocument.AFTER)
+    if not updated:
+        raise HTTPException(409, "This record changed. Refresh it before saving again.")
+    return updated
+
+
+@router.patch("/farmers/{ident}", response_model=FarmerRecord)
+def update_farmer(ident: str, data: FarmerEdit, request: Request, user=Depends(user_required)):
+    staff(user, "farmer", "supervisor")
+    db = request.app.state.db
+    with request.app.state.assignment_lock:
+        row = farmer_record(db, ident, user)
+        if not can_edit_farmer(row, user):
+            raise HTTPException(403, "Only the farmer or registering supervisor can edit this profile.")
+        try:
+            updated = edit_record(db.farmers, row, {"organization_id": row["organization_id"]}, data,
+                                  "profile_version", "edit_profile", user, derived={"mobile_key": mobile_key(data.mobile)})
+        except DuplicateKeyError:
+            raise HTTPException(409, "This mobile number or email is already registered.") from None
+    return {key: value for key, value in updated.items() if key not in PROJECTION}
 
 
 def latest_count(db, query):
@@ -255,6 +320,7 @@ def farmer_details(db, row, today, user):
         query["farm_id"] = {"$in": ids}
         harvests = [item for item in harvests if item.get("farm_id") in ids]
     kept = {key: value for key, value in row.items() if key not in PROJECTION}
+    kept.update(can_edit_profile=can_edit_farmer(row, user), profile_history=edit_history(row, "edit_profile"))
     account = db.users.find_one({"_id": row["user_id"], "active": True, "role": "farmer",
                                  "organization_id": row["organization_id"]}, {"username": 1})
     kept["account_active"] = bool(account)
@@ -399,6 +465,7 @@ def farms(ident: str, request: Request, user=Depends(user_required)):
         query["land_acres"] = bounds
     data = paged(db.farms, query, request, {"_id", "name", "village", "land_area", "crop_type", "status"}, "name", {"history": 0})
     for item in data["items"]:
+        item["farmer_name"] = owner["name"]
         item.update(farm_summary(db, item, owner, local_today(request)))
     return data
 
@@ -457,7 +524,19 @@ def survey_lands(request: Request, user=Depends(user_required)):
     fields = ("name", "farmer_id", "farmer_name", *LOCATIONS, "land_area", "land_unit", "crop_type",
               "status", "latitude", "longitude", "boundary", "boundary_source", "boundary_version")
     query = {**organization_scope(user), user["role"] + "_id": user["_id"]}
-    return paged(request.app.state.db.farms, query, request, {"_id", "name"}, "_id", dict.fromkeys(fields, 1))
+    db = request.app.state.db
+    result = paged(db.farms, query, request, {"_id", "name"}, "_id", dict.fromkeys(fields, 1))
+    current_farmer_names(db, user, result["items"])
+    return result
+
+
+def current_farmer_names(db, user, farms):
+    ids = {row["farmer_id"] for row in farms if row.get("farmer_id")}
+    if ids:
+        names = {row["_id"]: row["name"] for row in db.farmers.find(
+            {**organization_scope(user), "_id": {"$in": list(ids)}}, {"name": 1})}
+        for row in farms:
+            row["farmer_name"] = names.get(row.get("farmer_id"), row.get("farmer_name", ""))
 
 
 Longitude = Annotated[float, Field(ge=-180, le=180, allow_inf_nan=False)]
@@ -502,8 +581,78 @@ def save_boundary(ident: str, boundary: LandBoundary, request: Request, version:
 def farm_detail(ident: str, request: Request, user=Depends(user_required)):
     db = request.app.state.db
     farm, farmer = farm_record(db, ident, user)
-    return {"farm": {key: value for key, value in farm.items() if key != "history"},
+    details = {key: value for key, value in farm.items() if key != "history"}
+    details.update(farmer_name=farmer["name"], edit_history=edit_history(farm, "edit_farm"))
+    return {"farm": details,
             "summary": farm_summary(db, farm, farmer, local_today(request))}
+
+
+@router.patch("/farms/{ident}", response_model=FarmRecord)
+def update_farm(ident: str, data: FarmEdit, request: Request, user=Depends(user_required)):
+    staff(user, "supervisor")
+    db = request.app.state.db
+    with request.app.state.assignment_lock:
+        farm, owner = farm_record(db, ident, user)
+        if (data.latitude is None) != (data.longitude is None):
+            raise HTTPException(422, "Enter both latitude and longitude, or leave both blank.")
+        prior_scale = ACRES_PER_HECTARE if farm["land_unit"] == "hectares" else 1
+        new_scale = ACRES_PER_HECTARE if data.land_unit == "hectares" else 1
+        acreage = data.land_area * new_scale
+        section_acres = sum(section.get("area") or 0 for section in farm["sections"]) * prior_scale
+        if section_acres > acreage + 1e-8:
+            raise HTTPException(422, "The combined section area cannot exceed the farm area.")
+        if data.status == "inactive" and farm["status"] != "inactive" and db.surveys.find_one({
+            **organization_scope(user), "farm_id": ident, "$or": [
+                {"state": {"$nin": ["approved", "rejected"]}},
+                {"state": "approved", "plan.approved_date": {"$ne": None}, "plan.progress": {"$ne": "completed"}},
+            ],
+        }, {"_id": 1}):
+            raise HTTPException(409, "Resolve open surveys and harvest plans before making this farm inactive.")
+        derived = {"land_acres": acreage}
+        if data.land_unit != farm["land_unit"]:
+            derived["sections"] = [
+                {**section, "area": section["area"] * prior_scale / new_scale}
+                if section.get("area") is not None else section for section in farm["sections"]
+            ]
+        saved = edit_record(db.farms, farm, farm_scope(user), data, "metadata_version", "edit_farm", user, derived=derived)
+    return {**{key: value for key, value in saved.items() if key != "history"}, "farmer_name": owner["name"]}
+
+
+@router.patch("/farms/{ident}/sections/{section_id}")
+def update_section(ident: str, section_id: str, data: SectionEdit, request: Request, user=Depends(user_required)):
+    staff(user, "supervisor")
+    db = request.app.state.db
+    with request.app.state.assignment_lock:
+        farm, _ = farm_record(db, ident, user)
+        version = record_version(farm, "metadata_version", data.expected_version)
+        section = next((row for row in farm["sections"] if row["_id"] == section_id), None)
+        if not section:
+            raise HTTPException(404, "Section not found.")
+        other = [row for row in farm["sections"] if row["_id"] != section_id]
+        if any(row["name"].casefold() == data.name.casefold() for row in other):
+            raise HTTPException(422, "Enter a distinct name for every section.")
+        if sum(row.get("area") or 0 for row in other) + (data.area or 0) > farm["land_area"] + 1e-8:
+            raise HTTPException(422, "The combined section area cannot exceed the farm area.")
+        if data.status == "inactive" and section["status"] == "active" and db.surveys.find_one({
+            **organization_scope(user), "farm_id": ident, "section_id": section_id,
+            "state": {"$nin": ["approved", "rejected"]},
+        }, {"_id": 1}):
+            raise HTTPException(409, "Resolve open surveys before making this section inactive.")
+        updated = {**section, **data.model_dump(exclude={"expected_version"})}
+        if section == updated:
+            return section
+        stamp = now()
+        result = db.farms.update_one({**farm_scope(user), "_id": ident, "metadata_version": version,
+                                      "sections._id": section_id}, {
+            "$set": {"sections.$": updated, "updated_at": stamp, "updated_by": user["name"]},
+            "$inc": {"metadata_version": 1},
+            "$push": {"history": {"action": "edit_section", "at": stamp, "user_name": user["name"],
+                                  "user_id": user["_id"], "section_id": section_id,
+                                  "fields": sorted(key for key in updated if section.get(key) != updated[key])}},
+        })
+        if not result.matched_count:
+            raise HTTPException(409, "This record changed. Refresh it before saving again.")
+        return updated
 
 
 @router.get("/farms/{ident}/{resource}")
@@ -518,7 +667,10 @@ def farm_activity(ident: str, resource: Literal["sections", "surveys", "images",
         start, size = page(request)
         return {"items": farm["sections"][start:start+size], "total": len(farm["sections"])}
     if resource == "surveys":
-        match.update(field_filters(request, ("state",), ("_id",)))
+        match.update(field_filters(request, ("state", "analysis_mode"), ("_id",)))
+        dates = range_filter(request, "survey_from", "survey_to", lambda value: date.fromisoformat(value).isoformat())
+        if dates:
+            match["survey_date"] = dates
         start, size = page(request)
         key, direction = sort_options(request, {"_id", "survey_date", "state"}, "survey_date")
         order = {key: direction}
@@ -608,6 +760,12 @@ def value_help(kind: str, request: Request, user=Depends(user_required)):
         data = next(grouped, {"items": [], "count": []})
         return {"items": [{**row, "name": row["_id"]} for row in data["items"]],
                 "total": data["count"][0]["total"] if data["count"] else 0}
+    elif kind == "assigned_supervisor":
+        staff(user, "manager")
+        assigned = {**org, "manager_id": user["_id"]}
+        ids = set(db.farms.distinct("supervisor_id", assigned) + db.areas.distinct("supervisor_id", assigned)) - {None}
+        query = {**org, "role": "supervisor", "$and": [{"$or": [{"manager_id": user["_id"]}, {"_id": {"$in": list(ids)}}]}]}
+        fields, store = ("_id", "name"), db.users
     elif kind in {"registered_by", "manager"}:
         staff(user)
         query = {**org, "role": "manager" if kind == "manager" else "supervisor"}

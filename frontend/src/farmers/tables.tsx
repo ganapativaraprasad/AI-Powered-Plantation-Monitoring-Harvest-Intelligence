@@ -4,7 +4,7 @@ import { Link, useNavigate, useSearchParams, type To } from 'react-router-dom'
 import { t } from '../language'
 import { api, readTimeout } from '../api'
 import { Badge, Empty, Pending, RecordTableRow, useData } from '../shared'
-import type { ImageRecord, Result, Survey } from '../types'
+import type { EditEvent, ImageRecord, Result, Survey } from '../types'
 import { ModalDialog, ScreenPopover } from '../popups'
 
 export type Page<T> = { items: T[]; total: number }
@@ -13,13 +13,15 @@ export type Filters = Record<string, string>
 export type Farmer = RecordRow & {name:string; mobile:string; email:string; language:string; state:string; district:string;
   mandal:string; village:string; address:string; postal_code:string; status:string; registered_name:string; registered_by:string;
   registered_date:string; updated_at:string; updated_by:string; account_active:boolean; username?:string; photo_id?:string;
-  farm_count:number; land_acres:number; last_actual_date?:string; days_since?:number}
+  farm_count:number; land_acres:number; last_actual_date?:string; days_since?:number;
+  can_edit_profile?:boolean;profile_version?:number;profile_history?:EditEvent[]}
 export type Section = RecordRow & {name:string; area?:number; status:string}
 export type Farm = RecordRow & {name:string; farmer_id:string; farmer_name:string; state:string; district:string; mandal:string;
   village:string; land_area:number; land_unit:string; crop_type:string; plantation_type:string; planted?:string;
   estimated_count?:number; latitude?:number; longitude?:number; description?:string; status:string; sections:Section[];
   boundary?:{type:'Polygon';coordinates:[number,number][][]}; boundary_source?:string; boundary_version?:number;
-  last_survey_date?:string; last_actual_date?:string; days_since?:number; verified_count?:{count:number}}
+  last_survey_date?:string; last_actual_date?:string; days_since?:number; verified_count?:{count:number};
+  metadata_version?:number;edit_history?:EditEvent[]}
 export type Summary = {farms:number; active_farms:number; land_acres:number; completed_count:number; last_actual_date?:string;
   verified_count?:{count:number; survey_id:string}; surveys:number; active_surveys:number; pending_supervisor:number;
   active_plans:number; upcoming:number}

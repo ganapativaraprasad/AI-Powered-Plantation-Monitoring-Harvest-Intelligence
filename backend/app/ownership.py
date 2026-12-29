@@ -24,6 +24,18 @@ def staff(user, *roles):
         raise HTTPException(403, "This action is unavailable for your role.")
 
 
+def record_version(row, field, expected=None):
+    version = row.get(field, 0)
+    if expected is not None and expected != version:
+        raise HTTPException(409, "This record changed. Refresh it before saving again.")
+    return row.get(field)
+
+
+def edit_history(row, action):
+    return [{key: entry[key] for key in ("at", "user_name", "fields")}
+            for entry in reversed(row.get("history", [])) if entry.get("action") == action][:10]
+
+
 def assigned_farms(db, user):
     return db.farms.distinct("_id", {**organization_scope(user), "supervisor_id": user["_id"]})
 
