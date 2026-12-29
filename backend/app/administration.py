@@ -1,9 +1,9 @@
 """Organization staff and farm allocation management."""
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from pymongo.errors import DuplicateKeyError
 
 from .auth import passwords, user_required
@@ -36,7 +36,12 @@ def farm_scope(user):
     return query
 
 
-class StaffInput(BaseModel):
+class StaffDetails(BaseModel):
+    mobile: Annotated[str, StringConstraints(strip_whitespace=True, max_length=24, pattern=r"^[+0-9 ()-]*$")] | None = None
+    job_title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] | None = None
+
+
+class StaffInput(StaffDetails):
     name: str = Field(min_length=1, max_length=150)
     email: str = Field(min_length=3, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
     password: str = Field(min_length=5, max_length=256)
@@ -44,9 +49,12 @@ class StaffInput(BaseModel):
     manager_id: str | None = None
 
 
-class StaffUpdate(BaseModel):
+class StaffUpdate(StaffDetails):
     active: bool | None = None
     password: str | None = Field(None, min_length=5, max_length=256)
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)] | None = None
+    email: Annotated[str, StringConstraints(strip_whitespace=True, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")] | None = None
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] | None = None
 
 
 class Assignment(BaseModel):
@@ -73,7 +81,7 @@ def list_staff(request: Request, user=Depends(user_required)):
     if q := request.query_params.get("q"):
         query["$and"] = [{"$or": [{"name": pattern(q)}, {"email": pattern(q)}]}]
     result = paged(db.users, query, request, {"name", "email", "role", "active"}, "name",
-                   {"name": 1, "email": 1, "role": 1, "active": 1, "manager_id": 1})
+                   {"name": 1, "email": 1, "role": 1, "active": 1, "manager_id": 1, "mobile": 1, "job_title": 1})
     for row in result["items"]:
         row["farm_count"] = db.farms.count_documents({**farm_scope(user), row["role"] + "_id": row["_id"]})
     return result
@@ -94,7 +102,7 @@ def create_staff(data: StaffInput, request: Request, user=Depends(user_required)
     row = {"_id": uuid4().hex, "name": data.name.strip(), "email": data.email.lower(), "role": data.role,
            "active": True, "organization_id": organization(user), "language": "en", "created_by": user["_id"], "created_at": now()}
     if data.role == "supervisor":
-        row["manager_id"] = manager_id
+        row.update(manager_id=manager_id, mobile=data.mobile, job_title=data.job_title)
     try:
         db.users.insert_one({**row, "password_hash": passwords.hash(data.password)})
     except DuplicateKeyError:
@@ -109,8 +117,21 @@ def update_staff(ident: str, data: StaffUpdate, request: Request, user=Depends(u
     row = db.users.find_one(query)
     if not row:
         raise HTTPException(404, "Staff account not found.")
+    manager = user["role"] == "manager"
     changes = {}
-    if data.active is not None:
+    status_changed = data.active is not None and data.active != row["active"]
+    if manager:
+        if status_changed and data.active is False and not data.reason:
+            raise HTTPException(422, "Enter a reason for deactivating this supervisor.")
+        if data.name is not None:
+            changes["name"] = data.name
+        if data.email is not None:
+            changes["email"] = data.email.lower()
+        if data.mobile is not None:
+            changes["mobile"] = data.mobile
+        if data.job_title is not None:
+            changes["job_title"] = data.job_title
+    if data.active is not None and (status_changed or not manager):
         if not data.active and (db.farms.find_one({**organization_scope(user), row["role"] + "_id": ident})
                                 or db.areas.find_one({**organization_scope(user), row["role"] + "_id": ident})
                                 or db.surveys.find_one({**organization_scope(user), row["role"] + "_id": ident, "state": {"$nin": ["approved", "rejected"]}})
@@ -121,8 +142,21 @@ def update_staff(ident: str, data: StaffUpdate, request: Request, user=Depends(u
         check_password(request, data.password)
         changes["password_hash"] = passwords.hash(data.password)
     if changes:
-        db.users.update_one(query, {"$set": changes})
-        db.sessions.delete_many({"user_id": ident})
+        update = {"$set": changes}
+        if manager and status_changed:
+            query["active"] = row["active"]
+            event = {"action": "set_status", "active": data.active, "at": now(), "user_id": user["_id"]}
+            if data.active is False:
+                event["reason"] = data.reason
+            update["$push"] = {"history": event}
+        try:
+            result = db.users.update_one(query, update)
+        except DuplicateKeyError:
+            raise HTTPException(409, "This email is already in use.") from None
+        if not result.matched_count:
+            raise HTTPException(409, "This staff account changed. Refresh and try again.")
+        if "active" in changes or "password_hash" in changes:
+            db.sessions.delete_many({"user_id": ident})
     return {"_id": ident, "active": changes.get("active", row["active"])}
 
 

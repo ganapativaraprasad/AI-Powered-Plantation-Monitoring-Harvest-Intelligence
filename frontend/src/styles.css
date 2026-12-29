@@ -60,6 +60,33 @@ ul { padding-inline-start: 1.125rem; }
   grid-template-rows: var(--header-height) 1fr;
   min-height: 100dvh;
 }
+.app-shell[data-theme="dark"] {
+  color-scheme: dark;
+  color: #e0eaf5;
+  background: #101926;
+  --ink: #e0eaf5;
+  --sub: #abbcd0;
+  --line: #354459;
+  --field-line: #53657b;
+  --primary: #84bfff;
+  --navy: #d5e7fb;
+  --sage: #233b56;
+  --white: #1b283a;
+  --surface-muted: #202e40;
+  --workspace: #101926;
+  --table-line: #34445a;
+}
+.app-shell[data-theme="dark"] .topbar { background: #142337; color: #e0eaf5; }
+.app-shell[data-theme="dark"] .top-search { color: #e0eaf5; }
+.app-shell[data-theme="dark"] .sidebar { background: #172336; }
+.app-shell[data-theme="dark"] .sidebar nav > a:hover,
+.app-shell[data-theme="dark"] tbody tr:hover,
+.app-shell[data-theme="dark"] tbody tr:focus-within,
+.app-shell[data-theme="dark"] .workflow-tabs a.active,
+.app-shell[data-theme="dark"] .button.secondary:hover { background: var(--sage); }
+.app-shell[data-theme="dark"] .sidebar nav > a.active { background: var(--sage); color: var(--ink); }
+.app-shell[data-theme="dark"] .button:not(.secondary):hover { color: #fff; }
+.app-shell[data-theme="dark"] :is(input, select, textarea, dialog) { color: var(--ink); }
 .topbar {
   grid-column: 1 / -1;
   display: flex;
@@ -136,6 +163,7 @@ ul { padding-inline-start: 1.125rem; }
 }
 .top-popover > :is(a, button, strong) { padding: var(--space-2); white-space: normal; overflow-wrap: anywhere; min-width: 0; }
 .top-popover button { display: flex; align-items: center; gap: var(--space-2); text-align: left; border: 0; background: var(--white); color: var(--ink); cursor: pointer; }
+.account-popover > a { display: flex; align-items: center; gap: var(--space-2); color: var(--ink); text-decoration: none; }
 .top-popover :is(button, a):hover { background: var(--sage); }
 .sidebar {
   position: sticky;
@@ -462,6 +490,7 @@ input:is([type="checkbox"], [type="radio"]) { width: 1rem; height: 1rem; accent-
 .registry-object > div { min-width: 0; }
 .registry-object p { margin-top: var(--space-1); font-size: var(--text-meta); color: var(--sub); overflow-wrap: anywhere; }
 .registry-object .badge { margin-inline-start: auto; flex-shrink: 0; }
+.registry-object > .actions { margin-top: 0; }
 .registry-avatar { width: 2.75rem; height: 2.75rem; flex: none; display: grid; place-items: center; object-fit: cover; background: var(--sage); color: var(--primary); border-radius: 50%; }
 .registry-avatar svg { width: 1.25rem; height: 1.25rem; }
 .registry-indicators {

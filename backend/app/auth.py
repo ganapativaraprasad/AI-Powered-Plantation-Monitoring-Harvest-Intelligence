@@ -34,10 +34,25 @@ def public(user):
     return {key: user[key] for key in ("_id", "email", "name", "role", "language") if key in user}
 
 
-def active_account(db, user):
-    return bool(user and (user["role"] != "farmer" or db.farmers.find_one({
+def account_access(db, user):
+    if not user:
+        return None
+    if user["role"] != "farmer":
+        return {}
+    return db.farmers.find_one({
         "_id": user["_id"], "user_id": user["_id"], "organization_id": user["organization_id"], "status": "active",
-    }, {"_id": 1})))
+    }, {"access_version": 1, "name": 1, "language": 1})
+
+
+def with_farmer_profile(user, access):
+    return {**user, **{key: access[key] for key in ("name", "language") if key in access}}
+
+
+def session_user(db, user, session):
+    access = account_access(db, user)
+    if access is None or access.get("access_version") != session.get("access_version"):
+        raise failure()
+    return with_farmer_profile(user, access)
 
 
 def failure():
@@ -71,12 +86,11 @@ def user_required(request: Request, credential: HTTPAuthorizationCredentials | N
         raise failure()
     claims = decode(request, credential.credentials, "access")
     db = request.app.state.db
-    if not db.sessions.find_one({"_id": claims["sid"], "user_id": claims["sub"], "expires": {"$gt": now()}}):
+    session = db.sessions.find_one({"_id": claims["sid"], "user_id": claims["sub"], "expires": {"$gt": now()}})
+    if not session:
         raise failure()
     user = db.users.find_one({"_id": claims["sub"], "active": True})
-    if not active_account(db, user):
-        raise failure()
-    return user
+    return session_user(db, user, session)
 
 
 def role(user, name):
@@ -116,13 +130,16 @@ def login(data: Login, request: Request, response: Response):
         passwords.verify(user["password_hash"] if user else dummy, data.password)
     except VerificationError:
         raise HTTPException(401, "Login or password is incorrect.") from None
-    if not active_account(db, user):
+    access = account_access(db, user)
+    if access is None:
         raise HTTPException(401, "Login or password is incorrect.")
     nonce = token_urlsafe(32)
     session = {"_id": uuid4().hex, "user_id": user["_id"], "refresh_hash": digest(nonce),
                "expires": now() + timedelta(days=settings.refresh_days)}
+    if "access_version" in access:
+        session["access_version"] = access["access_version"]
     db.sessions.insert_one(session)
-    return issue(request, response, user, session, nonce)
+    return issue(request, response, with_farmer_profile(user, access), session, nonce)
 
 
 @router.post("/refresh")
@@ -133,12 +150,10 @@ def refresh(request: Request, response: Response):
     record = db.sessions.find_one({"_id": claims["sid"], "user_id": claims["sub"], "expires": {"$gt": now()}})
     if not record or not compare_digest(record["refresh_hash"], digest(claims["jti"])):
         raise failure()
+    user = session_user(db, db.users.find_one({"_id": record["user_id"], "active": True}), record)
     nonce = token_urlsafe(32)
     if not db.sessions.update_one({"_id": record["_id"], "refresh_hash": record["refresh_hash"]},
                                   {"$set": {"refresh_hash": digest(nonce)}}).modified_count:
-        raise failure()
-    user = db.users.find_one({"_id": record["user_id"], "active": True})
-    if not active_account(db, user):
         raise failure()
     return issue(request, response, user, record, nonce)
 
@@ -202,7 +217,8 @@ def invite_farmer(ident: str, request: Request, response: Response, user=Depends
         db.users.update_one({"_id": ident, "active": False}, {
             "$setOnInsert": {"name": row["name"], "email": email, "role": "farmer", "active": False,
                              "organization_id": row["organization_id"], "language": row["language"]},
-            "$set": {"invitation_hash": digest(secret), "invitation_expires": expires},
+            "$set": {"invitation_hash": digest(secret), "invitation_expires": expires,
+                     "invitation_access_version": row.get("access_version")},
         }, upsert=True)
     except DuplicateKeyError:
         raise HTTPException(409, "This login is already active or its email is in use.") from None
@@ -221,7 +237,8 @@ def activate_farmer(data: Activation, request: Request):
                 "invitation_expires": {"$gt": now()}}
     user = db.users.find_one(selector)
     if not user or not db.farmers.find_one({"_id": user["_id"], "status": "active",
-                                          "organization_id": user["organization_id"]}):
+                                          "organization_id": user["organization_id"],
+                                          "access_version": user.get("invitation_access_version")}):
         raise HTTPException(422, "This activation link has expired or already been used.")
     fields = {"active": True, "password_hash": passwords.hash(data.password)}
     if data.username is not None:
@@ -233,7 +250,7 @@ def activate_farmer(data: Activation, request: Request):
         fields["username"] = username
     try:
         result = db.users.update_one({**selector, "_id": user["_id"]}, {
-            "$set": fields, "$unset": {"invitation_hash": "", "invitation_expires": ""},
+            "$set": fields, "$unset": {"invitation_hash": "", "invitation_expires": "", "invitation_access_version": ""},
         })
     except DuplicateKeyError:
         raise HTTPException(409, "This username is unavailable.") from None

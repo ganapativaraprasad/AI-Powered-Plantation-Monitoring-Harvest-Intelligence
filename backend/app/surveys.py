@@ -57,7 +57,9 @@ def area_scope(user):
 
 def survey_notice(db, row, state, recipients, report_kind=None):
     stamp = now()
-    for recipient in set(filter(None, recipients)):
+    recipient_ids = set(filter(None, recipients))
+    muted = db.users.distinct("_id", {"_id": {"$in": list(recipient_ids)}, "preferences.notifications_enabled": False})
+    for recipient in recipient_ids.difference(muted):
         db.notifications.insert_one({"_id": uuid4().hex, **context(row), "user_id": recipient,
                                      "survey_id": row["_id"], "status": state,
                                      "subject": row["area_name"], "message": f'{row["area_name"]} · Survey {state}',

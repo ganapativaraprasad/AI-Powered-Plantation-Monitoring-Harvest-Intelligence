@@ -51,6 +51,14 @@ def farmer_record(db, ident, user):
     return row
 
 
+def managed_farmer(db, ident, user):
+    staff(user, "supervisor")
+    row = farmer_record(db, ident, user)
+    if row["registered_by"] != user["_id"]:
+        raise HTTPException(403, "Only the registering supervisor can manage this farmer.")
+    return row
+
+
 def farm_record(db, ident, user, farmer_id=None):
     query = {"_id": ident, **farm_scope(user)}
     if farmer_id:

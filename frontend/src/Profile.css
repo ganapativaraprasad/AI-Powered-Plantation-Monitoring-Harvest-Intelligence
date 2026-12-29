@@ -1,0 +1,69 @@
+.account-profile {
+  max-width: 72rem;
+}
+
+.account-profile-identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+  padding: clamp(1rem, 3vw, 2rem);
+  margin-bottom: 1rem;
+  border-radius: 12px;
+  background: linear-gradient(120deg, #0e3154, #174a55);
+  color: #fff;
+}
+
+.account-profile-identity h2 { margin: 0; color: inherit; overflow-wrap: anywhere; }
+.account-profile-identity p { margin: .25rem 0 0; color: #e1edf5; }
+.account-profile-identity .badge { margin-inline-start: auto; }
+.account-profile-avatar {
+  display: grid;
+  place-items: center;
+  inline-size: 3.5rem;
+  block-size: 3.5rem;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #e4f2ec;
+  color: #174a55;
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+img.account-profile-avatar { object-fit: cover; }
+.account-avatar-control { position: relative; flex: none; }
+.account-camera-button {
+  position: absolute;
+  inset-inline-end: -.375rem;
+  bottom: -.375rem;
+  display: grid;
+  place-items: center;
+  width: 1.875rem;
+  height: 1.875rem;
+  padding: 0;
+  border: 2px solid #174a55;
+  border-radius: 50%;
+  background: #edf6fc;
+  color: #0e3154;
+  cursor: pointer;
+}
+.account-camera-button:hover { background: #cde8fb; }
+.account-camera-button:disabled { opacity: .55; cursor: wait; }
+.account-email { display: flex; align-items: center; flex-wrap: wrap; gap: .375rem; }
+.account-email .icon-button { color: var(--primary); }
+.account-email [role="status"] { color: var(--sub); }
+.account-profile .account-notification-toggle { display: flex; align-items: center; gap: .5rem; }
+.account-profile .account-notification-toggle input { width: auto; min-height: 0; }
+
+.account-profile-content { max-width: 52rem; }
+.account-profile-content > [hidden] { display: none; }
+
+.account-profile dt { color: var(--sub); }
+.account-profile dd { margin: .25rem 0 1rem; overflow-wrap: anywhere; }
+.account-profile h3 { display: flex; align-items: center; gap: .5rem; margin: 0 0 1rem; }
+.account-profile-passwords { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+.account-profile-session { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+
+@media (max-width: 480px) {
+  .account-profile-passwords { grid-template-columns: minmax(0, 1fr); }
+}

@@ -1,5 +1,6 @@
 """Organization farmer directory and farm registration."""
 import io
+from contextlib import suppress
 from datetime import date, datetime, time, timedelta
 from re import escape, fullmatch
 from typing import Annotated, Literal
@@ -9,18 +10,23 @@ from zoneinfo import ZoneInfo
 from bson import ObjectId
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response
+from gridfs.errors import NoFile
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError, OperationFailure
 
 from .auth import user_required
 from .database import now
 from .harvests import harvest_metrics, history_rows, local_today
-from .ownership import assigned_farms, farmer_record, farmer_scope, farm_record, farm_scope, organization, organization_scope, staff
+from .ownership import (
+    assigned_farms, farmer_record, farmer_scope, farm_record, farm_scope, managed_farmer,
+    organization, organization_scope, staff,
+)
 
 router = APIRouter(tags=["Farmer registry"])
 LOCATIONS = ("state", "district", "mandal", "village")
-PROJECTION = {"history": 0, "mobile_key": 0}
+PROJECTION = {"history": 0, "mobile_key": 0, "access_version": 0}
 ACRES_PER_HECTARE = 2.4710538147
 
 
@@ -36,14 +42,13 @@ class Location(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
-class FarmerInput(Location):
+class FarmerDetails(Location):
     name: str = Field(min_length=1, max_length=150)
     mobile: str = Field(min_length=10, max_length=24)
     email: str = Field("", max_length=254)
     language: Literal["en", "te"] = "en"
     address: str = Field("", max_length=1000)
     postal_code: str = Field("", max_length=20)
-    status: Literal["active", "inactive"] = "active"
 
     @field_validator("mobile")
     @classmethod
@@ -58,6 +63,21 @@ class FarmerInput(Location):
         if value and not fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
             raise ValueError("Enter a valid email address.")
         return value.lower()
+
+
+class FarmerStatus(BaseModel):
+    status: Literal["active", "inactive"]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] | None = None
+
+    @model_validator(mode="after")
+    def require_deactivation_reason(self):
+        if self.status == "inactive" and not self.reason:
+            raise ValueError("Enter a reason for deactivating this farmer.")
+        return self
+
+
+class FarmerInput(FarmerDetails):
+    status: Literal["active", "inactive"] = "active"
 
 
 class SectionInput(BaseModel):
@@ -217,17 +237,19 @@ def list_farmers(request: Request, user=Depends(user_required)):
                         "farms": stats.get("count", 0), "land_acres": stats.get("area", 0)}}
 
 
+def mobile_key(mobile):
+    key = "".join(ch for ch in mobile if ch.isdigit())
+    return key[2:] if len(key) == 12 and key.startswith("91") else key
+
+
 @router.post("/farmers", status_code=201, response_model=FarmerRecord)
 def create_farmer(data: FarmerInput, request: Request, user=Depends(user_required)):
     staff(user, "supervisor")
     ident = id_code("FRM")
     org = organization(user)
     stamp = now()
-    key = "".join(ch for ch in data.mobile if ch.isdigit())
-    if len(key) == 12 and key.startswith("91"):
-        key = key[2:]
     db = request.app.state.db
-    row = {"_id": ident, **data.model_dump(), "organization_id": org, "mobile_key": key, "user_id": ident,
+    row = {"_id": ident, **data.model_dump(), "organization_id": org, "mobile_key": mobile_key(data.mobile), "user_id": ident,
            "registered_by": user["_id"], "registered_name": user["name"], "registered_at": stamp,
            "registered_date": local_today(request).isoformat(), "updated_at": stamp, "updated_by": user["name"]}
     try:
@@ -236,6 +258,43 @@ def create_farmer(data: FarmerInput, request: Request, user=Depends(user_require
         raise HTTPException(409, "This mobile number or email is already registered.") from None
     row.pop("mobile_key")
     return row
+
+
+@router.put("/farmers/{ident}", response_model=FarmerRecord)
+def update_farmer(ident: str, data: FarmerDetails, request: Request, user=Depends(user_required)):
+    db = request.app.state.db
+    row = managed_farmer(db, ident, user)
+    stamp = now()
+    try:
+        updated = db.farmers.find_one_and_update(
+            {"_id": ident, "organization_id": row["organization_id"], "registered_by": user["_id"]},
+            {"$set": {**data.model_dump(), "mobile_key": mobile_key(data.mobile),
+                      "updated_at": stamp, "updated_by": user["name"]},
+             "$push": {"history": {"action": "edit", "at": stamp, "user_id": user["_id"]}}},
+            projection=PROJECTION, return_document=ReturnDocument.AFTER,
+        )
+    except DuplicateKeyError:
+        raise HTTPException(409, "This mobile number or email is already registered.") from None
+    if updated is None:
+        raise HTTPException(404, "Farmer not found.")
+    return updated
+
+
+@router.patch("/farmers/{ident}/status", status_code=204)
+def set_farmer_status(ident: str, data: FarmerStatus, request: Request, user=Depends(user_required)):
+    db = request.app.state.db
+    row = managed_farmer(db, ident, user)
+    stamp = now()
+    fields = {"status": data.status, "updated_at": stamp, "updated_by": user["name"]}
+    history = {"action": "set_status", "status": data.status, "at": stamp, "user_id": user["_id"]}
+    if data.status == "inactive":
+        fields["access_version"] = uuid4().hex
+        history["reason"] = data.reason
+    db.farmers.update_one(
+        {"_id": ident, "organization_id": row["organization_id"], "registered_by": user["_id"],
+         "status": {"$ne": data.status}},
+        {"$set": fields, "$push": {"history": history}},
+    )
 
 
 def latest_count(db, query):
@@ -257,7 +316,7 @@ def farmer_details(db, row, today, user):
     kept = {key: value for key, value in row.items() if key not in PROJECTION}
     account = db.users.find_one({"_id": row["user_id"], "active": True, "role": "farmer",
                                  "organization_id": row["organization_id"]}, {"username": 1})
-    kept["account_active"] = bool(account)
+    kept["account_active"] = bool(account and row["status"] == "active")
     if account:
         kept["username"] = account.get("username", row["user_id"])
     return {"farmer": kept, "summary": {**harvest_metrics(harvests, today), "farms": len(farms),
@@ -346,10 +405,18 @@ def farmer_analysis_history(ident: str, request: Request, user=Depends(user_requ
 @router.post("/farmers/{ident}/photo", status_code=201)
 def upload_photo(ident: str, request: Request, photo: UploadFile = File(...), user=Depends(user_required)):
     staff(user, "supervisor")
-    db = request.app.state.db
-    row = farmer_record(db, ident, user)
+    row = farmer_record(request.app.state.db, ident, user)
     if row["registered_by"] != user["_id"] or row.get("photo_id"):
         raise HTTPException(403, "Only the registering supervisor can add the initial photograph.")
+    return save_photo(request, row, photo, user)
+
+
+@router.put("/farmers/{ident}/photo")
+def replace_photo(ident: str, request: Request, photo: UploadFile = File(...), user=Depends(user_required)):
+    return save_photo(request, managed_farmer(request.app.state.db, ident, user), photo, user)
+
+
+def profile_photo_bytes(photo):
     buffer = io.BytesIO()
     try:
         content = photo.file.read(5_000_001)
@@ -362,16 +429,28 @@ def upload_photo(ident: str, request: Request, photo: UploadFile = File(...), us
             image.convert("RGB").save(buffer, "JPEG")
     except (OSError, ValueError, Image.DecompressionBombError):
         raise HTTPException(422, "Choose a valid profile photograph up to 5 MB.") from None
+    return buffer.getvalue()
+
+
+def save_photo(request, row, photo, user):
+    content = profile_photo_bytes(photo)
     bucket = request.app.state.bucket
-    key = bucket.upload_from_stream("farmer-profile.jpg", buffer.getvalue(),
+    ident = row["_id"]
+    previous = row.get("photo_id")
+    key = bucket.upload_from_stream("farmer-profile.jpg", content,
                                     metadata={"farmer_id": ident, "organization_id": row["organization_id"]})
     stamp = now()
-    if not db.farmers.update_one({"_id": ident, "photo_id": {"$exists": False}}, {
+    if not request.app.state.db.farmers.update_one({
+        "_id": ident, "organization_id": row["organization_id"], "registered_by": user["_id"], "photo_id": previous,
+    }, {
         "$set": {"photo_id": str(key), "updated_at": stamp, "updated_by": user["name"]},
         "$push": {"history": {"action": "set_photo", "at": stamp, "user_id": user["_id"]}},
     }).modified_count:
         bucket.delete(key)
-        raise HTTPException(409, "A photograph has already been added.")
+        raise HTTPException(409, "The profile photograph changed. Refresh and try again.")
+    if previous:
+        with suppress(NoFile):
+            bucket.delete(ObjectId(previous))
     return {"saved": True}
 
 

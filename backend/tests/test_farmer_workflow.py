@@ -8,6 +8,7 @@ from backend.app.auth import passwords
 from backend.app.harvests import attach_intervals
 from backend.app.migrate_farmer_context import migrate
 from backend.app.seed import seed_farmers
+from backend.app.surveys import survey_notice
 from backend.tests import test_workflow
 
 
@@ -55,6 +56,66 @@ class FarmerWorkflowTests(unittest.TestCase):
     def login_as(self, ident, secret):
         signed = self.api("POST", "/auth/login", json={"email": ident, "password": secret})
         return {"Authorization": "Bearer " + signed["access_token"]}
+
+    def test_edit_farmer_and_toggle_account_access(self):
+        supervisor = self.login("supervisor")
+        manager = self.login("manager")
+        original = self.farmer(supervisor, "9888888888", "Original name")
+        self.farmer(supervisor, "9777777777", "Another farmer")
+        path = "/farmers/" + original["_id"]
+        details = {**self.locations, "name": "Updated name", "mobile": "+91 9666666666",
+                   "email": "Farmer@Example.invalid", "address": "New address", "language": "te"}
+        deactivation = {"status": "inactive", "reason": "  Farmer requested a pause.  "}
+        self.api("PUT", path, manager, 403, json=details)
+        self.api("PATCH", path + "/status", manager, 403, json=deactivation)
+        self.api("PUT", path, supervisor, 409, json={**details, "mobile": "+91 9777777777"})
+        updated = self.api("PUT", path, supervisor, json=details)
+        self.assertEqual((updated["name"], updated["email"], updated["registered_date"]),
+                         ("Updated name", "farmer@example.invalid", original["registered_date"]))
+        self.assertEqual(self.api("GET", "/farmers?q=Updated", supervisor)["total"], 1)
+        for color in ("red", "green"):
+            self.api("PUT", path + "/photo", supervisor, files={"photo": ("profile.png", self.photo(color), "image/png")})
+        self.assertEqual(self.client.get("/api/v1" + path + "/photo", headers=supervisor).status_code, 200)
+
+        invite_path = "/auth/farmer-invitations/" + original["_id"]
+        status_path = path + "/status"
+        old_invite = self.api("POST", invite_path, supervisor, 201)["token"]
+        for data in ({"status": "inactive"}, {"status": "inactive", "reason": "  "},
+                     {"status": "inactive", "reason": "x" * 1001}):
+            self.api("PATCH", status_path, supervisor, 422, json=data)
+        self.assertEqual(self.api("GET", path, supervisor)["farmer"]["status"], "active")
+        self.api("PATCH", status_path, supervisor, 204, json=deactivation)
+        self.api("PATCH", status_path, supervisor, 204, json={"status": "inactive", "reason": "Repeat request"})
+        history = self.app.state.db.farmers.find_one({"_id": original["_id"]})["history"]
+        changes = [event for event in history if event["action"] == "set_status"]
+        self.assertEqual([(event["status"], event["reason"]) for event in changes],
+                         [("inactive", "Farmer requested a pause.")])
+        self.api("PATCH", status_path, supervisor, 204, json={"status": "active"})
+        password = token_urlsafe(20)
+        self.api("POST", "/auth/activate-farmer", expected=422, json={"token": old_invite, "password": password})
+        invite = self.api("POST", invite_path, supervisor, 201)["token"]
+        self.api("POST", "/auth/activate-farmer", expected=204, json={"token": invite, "password": password})
+        farmer = self.login_as(updated["email"], password)
+        self.api("PUT", path, supervisor, json={**details, "name": "Final name", "email": "other@example.invalid"})
+        current = self.api("GET", "/auth/me", farmer)
+        self.assertEqual((current["name"], current["language"], current["email"]),
+                         ("Final name", "te", updated["email"]))
+        self.api("PUT", path, farmer, 403, json=details)
+        self.api("PATCH", status_path, farmer, 403, json=deactivation)
+        self.api("PATCH", status_path, supervisor, 204, json=deactivation)
+        self.api("POST", "/auth/login", expected=401, json={"email": updated["email"], "password": password})
+        self.api("GET", "/auth/me", farmer, 401)
+        self.api("POST", "/auth/refresh", expected=401)
+        inactive = self.api("GET", path, supervisor)["farmer"]
+        self.assertEqual((inactive["status"], inactive["account_active"], inactive["username"]),
+                         ("inactive", False, original["_id"]))
+
+        self.api("PATCH", status_path, supervisor, 204, json={"status": "active"})
+        self.api("GET", "/auth/me", farmer, 401)
+        self.api("POST", "/auth/refresh", expected=401)
+        restored = self.login_as(updated["email"], password)
+        self.assertEqual(self.api("GET", "/auth/me", restored)["_id"], original["_id"])
+        self.assertTrue(self.api("GET", path, supervisor)["farmer"]["account_active"])
 
     def test_registry_invitation_and_cross_organization(self):
         supervisor = self.login("supervisor")
@@ -135,6 +196,25 @@ class FarmerWorkflowTests(unittest.TestCase):
         new_staff = self.api("POST", "/administration/staff", manager, 201, json={**payload,
             "name": "New supervisor", "email": "supervisor2@example.com", "role": "supervisor"})
         staff_login = self.login_as(new_staff["email"], secret)
+        staff_path = "/administration/staff/" + new_staff["_id"]
+        manager_peer = self.login_as(other_manager["email"], secret)
+        deactivation = {"active": False, "reason": "  Supervisor is on leave.  "}
+        self.api("PATCH", staff_path, manager_peer, 404, json=deactivation)
+        self.api("PATCH", staff_path, staff_login, 403, json={"name": "Self edit"})
+        self.api("PATCH", staff_path, manager, 409, json={"email": other_manager["email"]})
+        self.api("PATCH", staff_path, manager, json={"name": " Updated supervisor ", "email": "UPDATED@example.com"})
+        profile = self.api("GET", "/auth/me", staff_login)
+        self.assertEqual((profile["name"], profile["email"]), ("Updated supervisor", "updated@example.com"))
+        self.api("PATCH", staff_path, manager, 422, json={"active": False})
+        self.api("PATCH", staff_path, manager, 422, json={"active": False, "reason": "  "})
+        self.assertFalse(self.api("PATCH", staff_path, manager, json=deactivation)["active"])
+        status_event = db.users.find_one({"_id": new_staff["_id"]})["history"][-1]
+        self.assertEqual(status_event["reason"], "Supervisor is on leave.")
+        self.api("GET", "/auth/me", staff_login, 401)
+        self.api("POST", "/auth/login", expected=401, json={"email": profile["email"], "password": secret})
+        self.assertTrue(self.api("PATCH", staff_path, manager, json={"active": True})["active"])
+        self.api("GET", "/auth/me", staff_login, 401)
+        staff_login = self.login_as(profile["email"], secret)
         self.api("GET", "/administration/staff", staff_login, 403)
         owner = self.farmer(supervisor, "9888888890", "Assigned owner")["_id"]
         farm = self.farm(owner, supervisor)
@@ -150,7 +230,40 @@ class FarmerWorkflowTests(unittest.TestCase):
         self.api("GET", f"/farmers/{owner}", supervisor, 404)
         self.assertEqual(self.api("POST", "/surveys", staff_login, 201, json=survey)["supervisor_id"], new_staff["_id"])
         self.api("PUT", path, manager, 409, json={"supervisor_id": "demo-supervisor", "expected_supervisor_id": new_staff["_id"]})
-        self.api("PATCH", "/administration/staff/" + new_staff["_id"], manager, 409, json={"active": False})
+        self.api("PATCH", staff_path, manager, 409, json=deactivation)
+
+    def test_supervisor_self_profile_and_preferences(self):
+        manager = self.login("manager")
+        password = token_urlsafe(20)
+        person = self.api("POST", "/administration/staff", manager, 201, json={
+            "name": "Field lead", "email": "lead@example.invalid", "password": password,
+            "role": "supervisor", "mobile": "+91 9876543210", "job_title": "Field Lead",
+        })
+        supervisor = self.login_as(person["email"], password)
+        db = self.app.state.db
+        profile = "/account/me"
+        details = self.api("GET", profile, supervisor)
+        self.assertEqual((details["mobile"], details["job_title"]), ("+91 9876543210", "Field Lead"))
+        self.assertEqual(details["managers"][0]["_id"], "demo-manager")
+        self.assertEqual(details["preferences"], {"theme": "light", "notifications_enabled": True})
+        self.assertNotIn("password_hash", details)
+        photo = {"photo": ("portrait.png", self.photo("green"), "image/png")}
+        self.api("PUT", profile + "/photo", supervisor, 204, files=photo)
+        self.api("GET", profile + "/photo", manager, 404)
+        image = self.client.get("/api/v1" + profile + "/photo", headers=supervisor)
+        self.assertEqual(image.headers["content-type"], "image/jpeg")
+        self.api("DELETE", profile + "/photo", supervisor, 204)
+        self.api("GET", profile + "/photo", supervisor, 404)
+        self.api("PUT", profile + "/preferences", supervisor, json={"theme": "dark", "notifications_enabled": False})
+        self.assertEqual(self.api("GET", profile, supervisor)["preferences"]["theme"], "dark")
+        self.assertEqual(self.api("GET", profile, manager)["preferences"]["theme"], "light")
+        survey = {"_id": "notification-test", "area_name": "Example"}
+        survey_notice(db, survey, "submitted", [person["_id"], "demo-manager"])
+        self.assertEqual(db.notifications.count_documents({"survey_id": survey["_id"], "user_id": person["_id"]}), 0)
+        self.assertEqual(db.notifications.count_documents({"survey_id": survey["_id"], "user_id": "demo-manager"}), 1)
+        self.api("PUT", profile + "/preferences", supervisor, json={"theme": "light", "notifications_enabled": True})
+        survey_notice(db, survey, "submitted", [person["_id"]])
+        self.assertEqual(db.notifications.count_documents({"survey_id": survey["_id"], "user_id": person["_id"]}), 1)
 
     def test_shared_farmer_scopes_each_farm_and_account_password(self):
         supervisor = self.login("supervisor")

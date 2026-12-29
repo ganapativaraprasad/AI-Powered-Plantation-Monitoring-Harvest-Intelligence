@@ -1,11 +1,11 @@
-import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Plus, RefreshCw, UserRound } from 'lucide-react'
 import { api, errorMessage, type User } from '../api'
 import { t } from '../language'
-import { useConfirm } from '../popups'
+import { ModalDialog, useConfirm } from '../popups'
 import { Badge, Header, LinkButton, Panel, Pending, prettyDate, useData } from '../shared'
-import { activeOptions, Bread, Facts, FilterBar, FilterInput, fmt, Indicators, Locations, Pager, Table, useTable, ValueHelp,
+import { activeOptions, Bread, Facts, FilterBar, FilterInput, fmt, Indicators, locationFields, Locations, Pager, Table, useTable, ValueHelp,
   type Farm, type Farmer, type FarmerDetail, type Filters, type Page, type Selected } from './tables'
 import { Harvests } from './Harvests'
 import { AnalysisHistory } from './AnalysisHistory'
@@ -90,6 +90,60 @@ function Invitation({farmer}:{farmer:Farmer}) {
   </Panel>
 }
 
+function FarmerStatusAction({farmer, reload}:{farmer:Farmer;reload:()=>void}) {
+  const confirm=useConfirm()
+  const formId=useId()
+  const [showReason,setShowReason]=useState(false)
+  const [reason,setReason]=useState('')
+  const [pending,setPending]=useState(false)
+  const [error,setError]=useState('')
+  const active=farmer.status==='active'
+  async function changeStatus(next:'active'|'inactive') {
+    setPending(true)
+    setError('')
+    try {
+      const body=next==='inactive'?{status:next,reason:reason.trim()}:{status:next}
+      await api.patch('/farmers/'+farmer._id+'/status',body)
+      reload()
+    } catch(err) {
+      setError(errorMessage(err))
+      setPending(false)
+    }
+  }
+  async function openAction() {
+    if(active) {
+      setError('')
+      setReason('')
+      setShowReason(true)
+    } else if(await confirm(t('Activate this farmer?'))) {
+      await changeStatus('active')
+    }
+  }
+  function closeReason() {
+    if(!pending)setShowReason(false)
+  }
+  return <>
+    <button type="button" className="button secondary" disabled={pending} onClick={()=>void openAction()}>
+      {t(active?'Deactivate farmer':'Activate farmer')}
+    </button>
+    {!active&&error&&<span className="registry-field-error" role="alert">{error}</span>}
+    {showReason&&<ModalDialog title="Deactivate farmer" className="confirmation-dialog" onClose={closeReason} footer={<>
+      <button type="button" className="button secondary" disabled={pending} onClick={closeReason}>{t('Cancel')}</button>
+      <button type="submit" form={formId} className="button" disabled={pending||!reason.trim()}>{t('Confirm')}</button>
+    </>}>
+      <form id={formId} className="form" onSubmit={event=>{
+        event.preventDefault()
+        if(!pending&&reason.trim())void changeStatus('inactive')
+      }}>
+        <p>{t('Deactivate this farmer and sign them out?')}</p>
+        <label>{t('Deactivation reason')} *<textarea autoFocus required maxLength={1000} rows={3} disabled={pending}
+          value={reason} onChange={event=>setReason(event.target.value)}/></label>
+        {error&&<p className="alert" role="alert">{error}</p>}
+      </form>
+    </ModalDialog>}
+  </>
+}
+
 export function FarmerProfile({user}:{user:User}) {
   const {farmerId,tab}=useParams()
   const owner=user.role==='farmer'
@@ -100,10 +154,16 @@ export function FarmerProfile({user}:{user:User}) {
   const {data,error,reload}=useData<FarmerDetail>('/farmers/'+ident)
   if(!data||error)return <Pending error={error} retry={reload}/>
   const {farmer,summary}=data
+  const canManage=user.role==='supervisor'&&farmer.registered_by===user._id
   const tabs=[['Profile Details',''],['Farms','/farms'],['Harvests','/harvests'],['AI Analysis History','/analysis']]
   return <>
     <Bread items={[[owner?'Overview':'Farmers',owner?'/':state?.directory||'/farmers'],[farmer._id]]}/>
-    <div className="registry-object"><ProfilePhoto farmer={farmer}/><div><h1>{farmer.name}</h1><p>{farmer._id} · {farmer.mobile} · {farmer.village}, {farmer.district} · {prettyDate(farmer.registered_date)}</p></div><Badge value={farmer.status}/></div>
+    <div className="registry-object"><ProfilePhoto farmer={farmer}/><div><h1>{farmer.name}</h1><p>{farmer._id} · {farmer.mobile} · {farmer.village}, {farmer.district} · {prettyDate(farmer.registered_date)}</p></div><Badge value={farmer.status}/>
+      {canManage&&<div className="actions">
+        <Link className="button" to={path+'/edit'} state={state}>{t('Edit farmer')}</Link>
+        <FarmerStatusAction key={farmer._id+farmer.status} farmer={farmer} reload={reload}/>
+      </div>}
+    </div>
     <Indicators items={ [['Total Farms',summary.farms],['Total Land Area',fmt(summary.land_acres)+' '+t('acres')],
       ['Latest Verified Oil Palm Count',summary.verified_count?<Link to={'/surveys/'+summary.verified_count.survey_id+'/results?view=tree'}>{fmt(summary.verified_count.count)}</Link>:'—'],
       ['Total Completed Harvests',summary.completed_count],['Last Actual Harvest Date',prettyDate(summary.last_actual_date)],['Active Harvest Plans',summary.active_plans]] }/>
@@ -115,12 +175,12 @@ export function FarmerProfile({user}:{user:User}) {
         <Panel title="Address Information"><Facts items={ [['State',farmer.state],['District',farmer.district],['Mandal',farmer.mandal],['Village',farmer.village],
           ['Residential Address',farmer.address||'—'],['Postal Code',farmer.postal_code||'—']] }/></Panel>
         <Panel title="Registration Information"><Facts items={ [['Registration Date',prettyDate(farmer.registered_date)],['Registered By',farmer.registered_name],
-          ['Account Status',t(farmer.account_active?'Activated':'Not activated')],['Username',farmer.username||'—'],
+          ['Account Status',t(farmer.status==='inactive'?'Inactive':farmer.account_active?'Activated':'Not activated')],['Username',farmer.username||'—'],
           ['Last Updated By',farmer.updated_by],['Last Updated Date',prettyDate(farmer.updated_at)]] }/></Panel>
         <Panel title="Plantation Summary"><Facts items={ [['Total Farms',summary.farms],['Active Farms',summary.active_farms],['Total Land Area',fmt(summary.land_acres)+' '+t('acres')],
           ['Latest Verified Oil Palm Count',fmt(summary.verified_count?.count)],['Total Surveys',summary.surveys],['Total Completed Harvests',summary.completed_count],['Upcoming Approved Harvests',summary.upcoming]] }/></Panel>
       </div>
-      {user.role==='supervisor'&&farmer.registered_by===user._id&&farmer.status==='active'&&!farmer.account_active&&<Invitation farmer={farmer}/>}
+      {canManage&&farmer.status==='active'&&!farmer.account_active&&<Invitation key={farmer._id} farmer={farmer}/>}
     </>}
   </>
 }
@@ -169,7 +229,7 @@ export function Field({label,name,required=false,type='text',options,defaultValu
       defaultValue={defaultValue} min={min} max={max} step={step} maxLength={maxLength}/>}{error&&<span className="registry-field-error" role="alert">{error}</span>}</label>
 }
 
-export function useDirtyForm() {
+export function useDirtyForm(returnState?: {directory?:string}|null) {
   const [dirty,setDirty]=useState(false)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
@@ -211,7 +271,7 @@ export function useDirtyForm() {
     }
     finally{locked.current=false;setBusy(false)}
   }
-  return {busy,error,dirty,fieldErrors,changed:()=>setDirty(true),submit,cancel:async(to:string)=>{if(!dirty||await confirm(t('Discard unsaved changes?')))navigate(to)}}
+  return {busy,error,dirty,fieldErrors,changed:()=>setDirty(true),submit,cancel:async(to:string)=>{if(!dirty||await confirm(t('Discard unsaved changes?')))navigate(to,{state:returnState})}}
 }
 
 export function FormActions({form,back,children,submitLabel="Save",disabled=false}:{form:ReturnType<typeof useDirtyForm>;back:string;children?:ReactNode;submitLabel?:string;disabled?:boolean}) {
@@ -221,39 +281,55 @@ export function FormActions({form,back,children,submitLabel="Save",disabled=fals
   </div></>
 }
 
-export function FarmerForm({user}:{user:User}) {
-  const [locations,setLocations]=useState<Filters>({})
+export function EditFarmer({user}:{user:User}) {
+  const {farmerId}=useParams()
+  const {data,error,reload}=useData<FarmerDetail>('/farmers/'+farmerId)
+  if(!data||error)return <Pending error={error} retry={reload}/>
+  if(data.farmer.registered_by!==user._id)return <Pending error="Only the registering supervisor can manage this farmer."/>
+  return <FarmerForm key={data.farmer._id} user={user} farmer={data.farmer}/>
+}
+
+export function FarmerForm({user,farmer}:{user:User;farmer?:Farmer}) {
+  const [locations,setLocations]=useState<Filters>(()=>farmer?Object.fromEntries(locationFields.map(key=>[key,farmer[key]])):{})
   const [uploadFailure,setUploadFailure]=useState('')
-  const [created,setCreated]=useState('')
-  const form=useDirtyForm()
+  const [savedPath,setSavedPath]=useState('')
+  const {state}=useLocation() as {state:{directory?:string}|null}
+  const form=useDirtyForm(state)
   const navigate=useNavigate()
+  const profile=farmer?'/farmers/'+farmer._id:undefined
+  const back=profile||'/farmers'
+  const title=farmer?'Edit farmer':'Create Farmer'
   async function save(input:FormData,action:string) {
     const photo=input.get('photo')
     if(photo instanceof File&&photo.size>5_000_000)throw new Error('Choose a valid profile photograph up to 5 MB.')
     input.delete('photo')
-    const {data}=await api.post<Farmer>('/farmers',{...Object.fromEntries(input),...locations})
+    const body={...Object.fromEntries(input),...locations}
+    const {data}=profile?await api.put<Farmer>(profile,body):await api.post<Farmer>('/farmers',body)
     const path='/farmers/'+data._id
     if(photo instanceof File&&photo.size) {
       const blob=new FormData();blob.append('photo',photo)
-      try{await api.post(path+'/photo',blob)}
-      catch(err){setUploadFailure(errorMessage(err));setCreated(path);return}
+      try {
+        if(profile)await api.put(path+'/photo',blob)
+        else await api.post(path+'/photo',blob)
+      } catch(err) {setUploadFailure(errorMessage(err));setSavedPath(path);return}
     }
-    navigate(path+(action==='add'?'/new-farm':''))
+    navigate(path+(action==='add'?'/new-farm':''),{state})
   }
   return <>
-    <Bread items={ [['Farmers','/farmers'],['Create Farmer']] }/><Header title="Create Farmer"/>
-    {created?<Panel title="Farmer saved"><p role="alert">{uploadFailure}</p><LinkButton to={created}>{t('View Profile')}</LinkButton></Panel>:
+    <Bread items={farmer?[['Farmers',state?.directory||'/farmers'],[farmer._id,profile],[title]]:[['Farmers','/farmers'],[title]]}/>
+    <Header title={title} intro={farmer?.name}/>
+    {savedPath?<Panel title="Farmer saved"><p role="alert">{uploadFailure}</p><Link className="button" to={savedPath} state={state}>{t('View Profile')}</Link></Panel>:
     <FieldErrors.Provider value={form.fieldErrors}><form className="form registry-form" onChange={form.changed} onSubmit={e=>void form.submit(e,save)}>
       <Panel title="Personal Details"><div className="filter-grid">
-        <Field label="Full Name" name="name" required maxLength={150}/><Field label="Mobile Number" name="mobile" required type="tel" maxLength={24}/>
-        <Field label="Email Address" name="email" type="email" maxLength={254}/><Field label="Preferred Language" name="language" options={ [['en','English'],['te','తెలుగు']] }/>
+        <Field label="Full Name" name="name" required maxLength={150} defaultValue={farmer?.name}/><Field label="Mobile Number" name="mobile" required type="tel" maxLength={24} defaultValue={farmer?.mobile}/>
+        <Field label={farmer?'Contact email':'Email Address'} name="email" type="email" maxLength={254} defaultValue={farmer?.email}/><Field label="Preferred Language" name="language" defaultValue={farmer?.language} options={ [['en','English'],['te','తెలుగు']] }/>
         <label>{t('Profile Photograph')}<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"/></label>
       </div></Panel>
       <Panel title="Address Information"><div className="filter-grid"><Locations values={locations} change={next=>{form.changed();setLocations(next)}} free/>
-        <Field label="Residential Address" name="address" maxLength={1000}/><Field label="Postal Code" name="postal_code" maxLength={20}/>
+        <Field label="Residential Address" name="address" maxLength={1000} defaultValue={farmer?.address}/><Field label="Postal Code" name="postal_code" maxLength={20} defaultValue={farmer?.postal_code}/>
       </div></Panel>
-      <Panel title="Account Information"><div className="filter-grid"><Field label="Account Status" name="status" options={activeOptions}/><Facts items={[['Farmer ID',t('Assigned on save')],['Registered By',user.name],['Registration Date',t('Assigned on save')]]}/></div></Panel>
-      <FormActions form={form} back="/farmers"><button className="button secondary" value="add" disabled={form.busy}>{t('Save and Add Farm')}</button></FormActions>
+      {!farmer&&<Panel title="Account Information"><div className="filter-grid"><Field label="Account Status" name="status" options={activeOptions}/><Facts items={[['Farmer ID',t('Assigned on save')],['Registered By',user.name],['Registration Date',t('Assigned on save')]]}/></div></Panel>}
+      <FormActions form={form} back={back} submitLabel={farmer?'Save changes':'Save'}>{!farmer&&<button className="button secondary" value="add" disabled={form.busy}>{t('Save and Add Farm')}</button>}</FormActions>
     </form></FieldErrors.Provider>}
   </>
 }

@@ -6,7 +6,7 @@ import { Badge, Header, Panel, Pending, RecordDialog, useData } from './shared'
 import { FilterBar, FilterInput, Pager, Table, useTable, type Page } from './farmers/tables'
 import { ModalDialog } from './popups'
 
-type Person = { _id: string; name: string; email: string; role: 'manager' | 'supervisor'; active: boolean; farm_count: number }
+type Person = { _id: string; name: string; email: string; role: 'manager' | 'supervisor'; active: boolean; farm_count: number; mobile?: string; job_title?: string }
 type Farm = { _id: string; name: string; farmer_name: string; manager_name?: string; supervisor_name?: string; supervisor_id?: string; status: string }
 
 function usePage<T>(path: string) {
@@ -41,23 +41,36 @@ export function StaffManagement({ user }: { user: User }) {
   const [role, setRole] = useState<'manager' | 'supervisor'>(admin ? 'manager' : 'supervisor')
   const [manager, setManager] = useState<Person>()
   const [editing, setEditing] = useState<Person>()
+  const [active, setActive] = useState(true)
+  const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const needsReason = !admin && editing?.active && !active
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError('')
     const fields = new FormData(event.currentTarget)
     try {
-      await api.post('/administration/staff', { name: fields.get('name'), email: fields.get('email'), password: fields.get('password'), role, manager_id: manager?._id })
+      await api.post('/administration/staff', { name: fields.get('name'), email: fields.get('email'), password: fields.get('password'), role, manager_id: manager?._id,
+        mobile: fields.get('mobile'), job_title: fields.get('job_title') })
       setCreating(false); setManager(undefined); setNotice(t('Staff account created.')); page.reload()
     } catch (err) { setError(errorMessage(err)) } finally { setBusy(false) }
   }
   async function change(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (!editing) return
     const fields = new FormData(event.currentTarget)
+    if (needsReason && !reason.trim()) return
     setBusy(true); setError('')
     try {
-      await api.patch('/administration/staff/' + editing._id, { active: fields.get('status') === 'active', password: fields.get('password') || undefined })
+      await api.patch('/administration/staff/' + editing._id, {
+        active: admin || active !== editing.active ? active : undefined,
+        password: fields.get('password') || undefined,
+        name: admin ? undefined : fields.get('name'),
+        email: admin ? undefined : fields.get('email'),
+        mobile: admin ? undefined : fields.get('mobile'),
+        job_title: admin ? undefined : fields.get('job_title'),
+        reason: needsReason ? reason.trim() : undefined,
+      })
       setEditing(undefined); setNotice(t('Staff account updated.')); page.reload()
     } catch (err) { setError(errorMessage(err)) } finally { setBusy(false) }
   }
@@ -77,7 +90,7 @@ export function StaffManagement({ user }: { user: User }) {
           {label:'Role',key:'role',value:person=>t(person.role==='manager'?'Manager':'Supervisor')},
           {label:'Status',key:'active',value:person=><Badge value={person.active?'active':'inactive'}/>},
           {label:'Assigned farms',numeric:true,value:person=><Link to={'/farm-assignments?'+new URLSearchParams({[person.role+'_id']:person._id})}>{person.farm_count}</Link>},
-          {label:'Actions',value:person=><button className="button secondary" onClick={()=>{setEditing(person);setError('');setNotice('')}}>{t('Manage account')}</button>},
+          {label:'Actions',value:person=><button className="button secondary" onClick={()=>{setEditing(person);setActive(person.active);setReason('');setError('');setNotice('')}}>{t('Manage account')}</button>},
         ]}/>
         <Pager total={page.data.total} offset={controls.offset} limit={controls.limit} change={controls.turn}/>
       </>}
@@ -87,6 +100,10 @@ export function StaffManagement({ user }: { user: User }) {
         {admin && <label>{t('Role')}<select value={role} onChange={e => { setRole(e.target.value as typeof role); setManager(undefined) }}><option value="manager">{t('Manager')}</option><option value="supervisor">{t('Supervisor')}</option></select></label>}
         <label>{t('Name')}<input name="name" required maxLength={150}/></label>
         <label>{t('Email')}<input name="email" type="email" required maxLength={254}/></label>
+        {role === 'supervisor' && <>
+          <label>{t('Mobile Number')}<input name="mobile" type="tel" maxLength={24}/></label>
+          <label>{t('Job title')}<input name="job_title" maxLength={100}/></label>
+        </>}
         <label>{t('Password')}<input name="password" type="password" required minLength={5} maxLength={256} autoComplete="new-password"/></label>
         {admin && role === 'supervisor' && <><h3>{t('Responsible Manager')}</h3><PersonPicker path="/administration/staff?role=manager&active=true" value={manager} change={setManager}/></>}
         {error && <p role="alert" className="alert">{error}</p>}
@@ -95,10 +112,17 @@ export function StaffManagement({ user }: { user: User }) {
     </RecordDialog>}
     {editing && <RecordDialog title={editing.name} onClose={() => { if (!busy) setEditing(undefined) }}>
       <form className="form" onSubmit={change}>
-        <label>{t('Status')}<select name="status" defaultValue={editing.active ? 'active' : 'inactive'}><option value="active">{t('Active')}</option><option value="inactive">{t('Inactive')}</option></select></label>
+        {!admin && <>
+          <label>{t('Name')}<input name="name" required maxLength={150} defaultValue={editing.name}/></label>
+          <label>{t('Email')}<input name="email" type="email" required maxLength={254} defaultValue={editing.email}/></label>
+          <label>{t('Mobile Number')}<input name="mobile" type="tel" maxLength={24} defaultValue={editing.mobile}/></label>
+          <label>{t('Job title')}<input name="job_title" maxLength={100} defaultValue={editing.job_title}/></label>
+        </>}
+        <label>{t('Status')}<select value={active ? 'active' : 'inactive'} onChange={event=>setActive(event.target.value === 'active')}><option value="active">{t('Active')}</option><option value="inactive">{t('Inactive')}</option></select></label>
+        {needsReason && <label>{t('Deactivation reason')} *<textarea required maxLength={1000} rows={3} value={reason} onChange={event=>setReason(event.target.value)}/></label>}
         <label>{t('New password (optional)')}<input type="password" name="password" minLength={5} maxLength={256} autoComplete="new-password"/></label>
         {error && <p role="alert" className="alert">{error}</p>}
-        <button className="button" disabled={busy}>{t('Save changes')}</button>
+        <button className="button" disabled={busy || (needsReason && !reason.trim())}>{t('Save changes')}</button>
       </form>
     </RecordDialog>}
   </>
