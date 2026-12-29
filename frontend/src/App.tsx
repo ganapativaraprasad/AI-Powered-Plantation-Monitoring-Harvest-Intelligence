@@ -12,7 +12,7 @@ import { ScreenPopover } from './popups'
 import { Pager, type Page } from './farmers/tables'
 import { StaffManagement } from './Administration'
 import { FarmAssignments } from './FieldAssignments'
-import { AccountProfile } from './Profile'
+import { AccountProfile, type AccountDetails } from './Profile'
 
 const SurveyAreas = lazy(() => import('./SurveyAreas'))
 const registry = () => import('./farmers/Directory')
@@ -98,7 +98,9 @@ function Shell({user,signout,onUserChange}: {user:User;signout:()=>Promise<void>
     if(next.language&&next.language!==user.language)chooseLanguage(next.language==='te')
     onUserChange(next)
   }
-  const notices=useData<Notice[]>(admin?'':'/notifications',20000)
+  const account=useData<AccountDetails>('/account/me')
+  const noticesEnabled=account.data?.preferences.notifications_enabled!==false
+  const notices=useData<Notice[]>(admin||!noticesEnabled?'':'/notifications',20000)
   const nav=admin?[
     ['Overview','అవలోకనం','/',LayoutGrid],['Staff management','సిబ్బంది నిర్వహణ','/staff',UserRound],['Farm assignments','తోటల కేటాయింపు','/farm-assignments',MapPin],
   ] as const:farmer?[
@@ -118,7 +120,7 @@ function Shell({user,signout,onUserChange}: {user:User;signout:()=>Promise<void>
   const match=location.pathname.match(/^[/]surveys[/][^/]+(?:[/]([^/]+))?$/)
   const detailNav=match && (farmer?'/my-surveys':manager ? (match[1]==='decision'?'/decisions':'/reviews')
     : (match[1]==='upload'?'/uploads':match[1]==='review'?'/review-send':'/results'))
-  return <div className="app-shell">
+  return <div className="app-shell" data-theme={account.data?.preferences.theme}>
     <a className="skip" href="#content">{t("Skip to content")}</a>
     <header className="topbar">
       <div className="top-left"><button className="icon-button menu-toggle" aria-label={t("Open navigation")} onClick={()=>setDrawer(true)}><Menu size={20}/></button><Link to="/" className="home-brand"><Brand/></Link></div>
@@ -128,12 +130,12 @@ function Shell({user,signout,onUserChange}: {user:User;signout:()=>Promise<void>
         navigate((farmer?'/my-surveys':'/history')+(query?'?q='+encodeURIComponent(query):''))
       }}><Search size={15}/><input type="search" aria-label={t("Search surveys")} name="q" maxLength={100} placeholder={t("Search")}/></form>}
       <div className="top-actions" onKeyDown={event=>{if(event.key==='Escape')setMenu(null)}}>
-        {!admin&&<Link className="icon-button notice-trigger" to="/notifications" aria-label={t("Notifications")}><Bell size={17}/>{notices.data?.some(n=>!n.read)&&<i/>}</Link>}
+        {!admin&&<Link className="icon-button notice-trigger" to="/notifications" aria-label={t("Notifications")}><Bell size={17}/>{noticesEnabled&&notices.data?.some(n=>!n.read)&&<i/>}</Link>}
         {!farmer&&!admin&&<div className="top-menu"><button type="button" className="icon-button" title={t("Help")} aria-label={t("Help")} aria-expanded={menu==='help'} onClick={()=>setMenu(menu==='help'?null:'help')}><CircleHelp size={17}/></button>
           {menu==='help'&&<ScreenPopover className="top-popover" matchAnchor={false} onDismiss={()=>setMenu(null)}><Link to="/history">{t("Reports")}</Link></ScreenPopover>}</div>}
         <div className="language-options" aria-label={t("Navigation language")}><button className="language" aria-pressed={!telugu} onClick={()=>chooseLanguage(false)}>English</button><button className="language" aria-pressed={telugu} onClick={()=>chooseLanguage(true)}>తెలుగు</button></div>
         <div className="top-menu"><button type="button" className="role-button" aria-label={t("Account")} aria-expanded={menu==='account'} onClick={()=>setMenu(menu==='account'?null:'account')}><UserRound size={15}/><span>{admin?t('Administrator'):farmer?t('Farmer'):manager?t('Manager'):t('Supervisor')}</span><ChevronDown size={13}/></button>
-          {menu==='account'&&<ScreenPopover className="top-popover" matchAnchor={false} onDismiss={()=>setMenu(null)}><Link to={farmer?'/my-profile':'/account'}><UserRound size={15}/>{t('My Profile')}</Link><button onClick={()=>{void signout().catch(err=>setError(errorMessage(err)))}}><LogOut size={15}/>{t("Sign out")}</button></ScreenPopover>}</div>
+          {menu==='account'&&<ScreenPopover className="top-popover account-popover" matchAnchor={false} onDismiss={()=>setMenu(null)}><strong>{user.name}</strong><Link to={farmer?'/my-profile':'/account'}><UserRound size={15}/>{t('My Profile')}</Link>{farmer&&<Link to="/account">{t('Account details')}</Link>}<button onClick={()=>{void signout().catch(err=>setError(errorMessage(err)))}}><LogOut size={15}/>{t("Sign out")}</button></ScreenPopover>}</div>
       </div>
     </header>
     {drawer&&<button className="scrim" onClick={()=>setDrawer(false)} aria-label={t("Close navigation")}/>}
@@ -153,7 +155,7 @@ function Shell({user,signout,onUserChange}: {user:User;signout:()=>Promise<void>
           <Route index element={<AdminOverview/>}/>
           <Route path="/staff" element={<StaffManagement user={user}/>}/>
           <Route path="/farm-assignments" element={<FarmAssignments user={user}/>}/>
-          <Route path="/account" element={<AccountProfile user={user} signout={signout} onUserChange={updateUser}/>}/>
+          <Route path="/account" element={<AccountProfile user={user} signout={signout} onUserChange={updateUser} telugu={telugu} chooseLanguage={chooseLanguage} account={account}/>}/>
           <Route path="*" element={<Navigate to="/" replace/>}/>
         </Routes>:<Routes>
           <Route index element={farmer?<FarmerHome/>:<Dashboard user={user} telugu={telugu}/>}/>
@@ -171,7 +173,7 @@ function Shell({user,signout,onUserChange}: {user:User;signout:()=>Promise<void>
           {farmer&&<Route path="/my-harvests" element={<><Header title="My Harvests"/><Harvests user={user} farmerId={user._id}/></>}/>}
           {farmer&&<Route path="/my-profile/:tab?" element={<FarmerProfile user={user} signout={signout}/>}/>}
           {farmer&&<Route path="/my-profile/edit" element={<FarmerEditPage user={user} onUserChange={updateUser}/>}/>}
-          <Route path="/account" element={<AccountProfile user={user} signout={signout} onUserChange={updateUser}/>}/>
+          <Route path="/account" element={<AccountProfile user={user} signout={signout} onUserChange={updateUser} telugu={telugu} chooseLanguage={chooseLanguage} account={account}/>}/>
           {!farmer&&<Route path="/areas" element={manager?<Areas/>:<SurveyAreas user={user}/>}/>}
           {!farmer&&<Route path="/areas/map" element={<SurveyAreas user={user}/>}/>}
           {!farmer&&!manager&&<Route path="/areas/new" element={<Navigate to="/uploads" replace/>}/>}

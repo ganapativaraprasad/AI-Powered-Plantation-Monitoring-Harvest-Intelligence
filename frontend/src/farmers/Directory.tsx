@@ -1,9 +1,9 @@
-import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Plus, RefreshCw, UserRound } from 'lucide-react'
 import { api, errorMessage, type User } from '../api'
 import { t } from '../language'
-import { useConfirm } from '../popups'
+import { ModalDialog, useConfirm } from '../popups'
 import { Badge, EditHistory, Header, LinkButton, Panel, Pending, prettyDate, useData } from '../shared'
 import { activeOptions, Bread, Facts, FilterBar, FilterInput, fmt, Indicators, Locations, Pager, Table, useTable, ValueHelp,
   locationFields, type Farm, type Farmer, type FarmerDetail, type Filters, type Page, type Selected } from './tables'
@@ -92,6 +92,60 @@ function Invitation({farmer}:{farmer:Farmer}) {
   </Panel>
 }
 
+function FarmerStatusAction({farmer, reload}:{farmer:Farmer;reload:()=>void}) {
+  const confirm=useConfirm()
+  const formId=useId()
+  const [showReason,setShowReason]=useState(false)
+  const [reason,setReason]=useState('')
+  const [pending,setPending]=useState(false)
+  const [error,setError]=useState('')
+  const active=farmer.status==='active'
+  async function changeStatus(next:'active'|'inactive') {
+    setPending(true)
+    setError('')
+    try {
+      const body=next==='inactive'?{status:next,reason:reason.trim()}:{status:next}
+      await api.patch('/farmers/'+farmer._id+'/status',body)
+      reload()
+    } catch(err) {
+      setError(errorMessage(err))
+      setPending(false)
+    }
+  }
+  async function openAction() {
+    if(active) {
+      setError('')
+      setReason('')
+      setShowReason(true)
+    } else if(await confirm(t('Activate this farmer?'))) {
+      await changeStatus('active')
+    }
+  }
+  function closeReason() {
+    if(!pending)setShowReason(false)
+  }
+  return <>
+    <button type="button" className="button secondary" disabled={pending} onClick={()=>void openAction()}>
+      {t(active?'Deactivate farmer':'Activate farmer')}
+    </button>
+    {!active&&error&&<span className="registry-field-error" role="alert">{error}</span>}
+    {showReason&&<ModalDialog title="Deactivate farmer" className="confirmation-dialog" onClose={closeReason} footer={<>
+      <button type="button" className="button secondary" disabled={pending} onClick={closeReason}>{t('Cancel')}</button>
+      <button type="submit" form={formId} className="button" disabled={pending||!reason.trim()}>{t('Confirm')}</button>
+    </>}>
+      <form id={formId} className="form" onSubmit={event=>{
+        event.preventDefault()
+        if(!pending&&reason.trim())void changeStatus('inactive')
+      }}>
+        <p>{t('Deactivate this farmer and sign them out?')}</p>
+        <label>{t('Deactivation reason')} *<textarea autoFocus required maxLength={1000} rows={3} disabled={pending}
+          value={reason} onChange={event=>setReason(event.target.value)}/></label>
+        {error&&<p className="alert" role="alert">{error}</p>}
+      </form>
+    </ModalDialog>}
+  </>
+}
+
 export function FarmerProfile({user,signout}:{user:User;signout:()=>Promise<void>}) {
   const {farmerId,tab}=useParams()
   const [editingPassword,setEditingPassword]=useState(false)
@@ -103,12 +157,14 @@ export function FarmerProfile({user,signout}:{user:User;signout:()=>Promise<void
   const {data,error,reload}=useData<FarmerDetail>('/farmers/'+ident)
   if(!data||error)return <Pending error={error} retry={reload}/>
   const {farmer,summary}=data
+  const canManage=user.role==='supervisor'&&farmer.registered_by===user._id
   const tabs=[['Profile Details',''],['Farms','/farms'],['Harvests','/harvests'],['AI Analysis History','/analysis']]
   return <>
     <Bread items={[[owner?'Overview':'Farmers',owner?'/':state?.directory||'/farmers'],[farmer._id]]}/>
     <div className="registry-object"><ProfilePhoto farmer={farmer}/><div><h1>{farmer.name}</h1><p>{farmer._id} · {farmer.mobile} · {farmer.village}, {farmer.district} · {prettyDate(farmer.registered_date)}</p></div><Badge value={farmer.status}/>
       {(farmer.can_edit_profile||owner)&&<div className="actions">
         {farmer.can_edit_profile&&<Link className="button secondary" to={path+'/edit'} state={state}>{t(owner?'Edit Profile':'Edit Farmer')}</Link>}
+        {canManage&&<FarmerStatusAction key={farmer._id+farmer.status} farmer={farmer} reload={reload}/>}
         {owner&&<button type="button" className="button secondary" onClick={()=>setEditingPassword(true)}>{t('Edit Password')}</button>}
       </div>}</div>
     {owner&&editingPassword&&<PasswordEditor signout={signout} close={()=>setEditingPassword(false)}/>}
@@ -123,7 +179,7 @@ export function FarmerProfile({user,signout}:{user:User;signout:()=>Promise<void
         <Panel title="Address Information"><Facts items={ [['State',farmer.state],['District',farmer.district],['Mandal',farmer.mandal],['Village',farmer.village],
           ['Residential Address',farmer.address||'—'],['Postal Code',farmer.postal_code||'—']] }/></Panel>
         <Panel title="Registration Information"><Facts items={ [['Registration Date',prettyDate(farmer.registered_date)],['Registered By',farmer.registered_name],
-          ['Account Status',t(farmer.account_active?'Activated':'Not activated')],['Username',farmer.username||'—'],
+          ['Account Status',t(farmer.status==='inactive'?'Inactive':farmer.account_active?'Activated':'Not activated')],['Username',farmer.username||'—'],
           ...(owner?[[t('Sign-in email'),user.email] as [string,string]]:[]),
           ['Last Updated By',farmer.updated_by],['Last Updated Date',prettyDate(farmer.updated_at)]] }/></Panel>
         <Panel title="Plantation Summary"><Facts items={ [['Total Farms',summary.farms],['Active Farms',summary.active_farms],['Total Land Area',fmt(summary.land_acres)+' '+t('acres')],
@@ -304,8 +360,18 @@ function FarmerEditForm({farmer,user,onUserChange}:{farmer:Farmer;user:User;onUs
   const owner=user.role==='farmer'
   const path=owner?'/my-profile':'/farmers/'+farmer._id
   const title=owner?'Edit Profile':'Edit Farmer'
+  const version=useRef(farmer.profile_version??0)
   async function save(input:FormData) {
-    const {data}=await api.patch<Farmer>('/farmers/'+farmer._id,{...Object.fromEntries(input),...locations,expected_version:farmer.profile_version??0})
+    const photo=input.get('photo')
+    input.delete('photo')
+    if(photo instanceof File&&photo.size>5_000_000)throw new Error('Choose a valid profile photograph up to 5 MB.')
+    const {data}=await api.patch<Farmer>('/farmers/'+farmer._id,{...Object.fromEntries(input),...locations,expected_version:version.current})
+    version.current=data.profile_version??version.current
+    if(photo instanceof File&&photo.size) {
+      const body=new FormData();body.append('photo',photo)
+      try{await api.put(path+'/photo',body)}
+      catch(err){throw new Error(t('Farmer saved')+' ? '+errorMessage(err))}
+    }
     if(owner)onUserChange({...user,name:data.name,language:data.language})
     navigate(path,{state:location.state,replace:true})
   }
@@ -313,7 +379,7 @@ function FarmerEditForm({farmer,user,onUserChange}:{farmer:Farmer;user:User;onUs
     <Bread items={[[owner?'My Profile':'Farmers',owner?path:'/farmers'],[farmer.name,path],[title]]}/>
     <Header title={title} intro={farmer.name}/>
     <FieldErrors.Provider value={form.fieldErrors}><form className="form registry-form" onChange={form.changed} onSubmit={e=>void form.submit(e,save)}>
-      <FarmerContactFields farmer={farmer}/>
+      <FarmerContactFields farmer={farmer}>{!owner&&<label>{t('Profile Photograph')}<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"/></label>}</FarmerContactFields>
       {owner&&<p className="muted">{t('Use your Farmer ID, username, or account email to sign in.')}</p>}
       <FarmerAddressFields farmer={farmer} locations={locations} change={next=>{form.changed();setLocations(next)}}/>
       <FormActions form={form} back={path} submitLabel="Save changes"/>

@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 from pymongo.errors import DuplicateKeyError
 
 from .auth import passwords, user_required, validate_work_phone
@@ -85,6 +85,7 @@ class StaffUpdate(StaffProfile):
     active: bool | None = None
     password: str | None = Field(None, min_length=5, max_length=256)
     expected_version: int | None = Field(None, ge=0)
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] | None = None
 
 
 class Assignment(BaseModel):
@@ -151,7 +152,11 @@ def list_staff(request: Request, user=Depends(user_required)):
             {"role": role, "_id": {operation: db.farms.distinct(role + "_id", farm_scope(user))}}
             for role in ("manager", "supervisor")
         ]})
-    result = paged(db.users, query, request, set(STAFF_PROJECTION), "name", STAFF_PROJECTION)
+    result = paged(db.users, query, request, set(STAFF_PROJECTION), "name", {**STAFF_PROJECTION, "mobile": 1})
+    for person in result["items"]:
+        legacy_phone = person.pop("mobile", None)
+        if legacy_phone:
+            person.setdefault("work_phone", legacy_phone)
     add_workload(db, user, result["items"])
     return result
 
@@ -191,12 +196,14 @@ def apply_staff_update(ident, data, request, user):
     if not row:
         raise HTTPException(404, "Staff account not found.")
     version = record_version(row, "profile_version", data.expected_version)
-    changes = data.model_dump(mode="json", exclude_unset=True, exclude={"active", "password", "expected_version"})
+    changes = data.model_dump(mode="json", exclude_unset=True, exclude={"active", "password", "expected_version", "reason"})
     changes = {key: value for key, value in changes.items() if value is not None or key == "start_date"}
     if changes.get("staff_code"):
         changes["organization_id"] = organization(row)
     invalidate_sessions = "email" in changes and changes["email"] != row["email"]
     if data.active is not None and data.active != row["active"]:
+        if user["role"] == "manager" and not data.active and not data.reason:
+            raise HTTPException(422, "Enter a reason for deactivating this supervisor.")
         if not data.active and (db.farms.find_one({**organization_scope(user), row["role"] + "_id": ident})
                                 or db.areas.find_one({**organization_scope(user), row["role"] + "_id": ident})
                                 or db.surveys.find_one({**organization_scope(user), row["role"] + "_id": ident, "state": OPEN_SURVEY})
@@ -217,6 +224,12 @@ def apply_staff_update(ident, data, request, user):
         if edited:
             update["$push"] = {"history": {"action": "edit_profile", "at": now(), "user_name": user["name"],
                                            "user_id": user["_id"], "fields": edited}}
+        if user["role"] == "manager" and "active" in changes:
+            event = {"action": "set_status", "active": data.active, "at": now(), "user_id": user["_id"]}
+            if not data.active:
+                event["reason"] = data.reason
+            previous = update.get("$push", {}).get("history")
+            update["$push"] = {"history": {"$each": [previous, event] if previous else [event]}}
         try:
             if not db.users.update_one({**query, "profile_version": version}, update).matched_count:
                 raise HTTPException(409, "This record changed. Refresh it before saving again.")

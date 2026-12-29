@@ -1,5 +1,6 @@
 """Organization farmer directory and farm registration."""
 import io
+from contextlib import suppress
 from datetime import date, datetime, time, timedelta
 from re import escape, fullmatch
 from typing import Annotated, Literal
@@ -9,20 +10,23 @@ from zoneinfo import ZoneInfo
 from bson import ObjectId
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response
+from gridfs.errors import NoFile
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError, OperationFailure
 
 from .auth import user_required
 from .database import now
 from .harvests import harvest_metrics, history_rows, local_today
-from .ownership import (assigned_farms, edit_history, farmer_record, farmer_scope, farm_record, farm_scope,
-                        organization, organization_scope, record_version, staff)
+from .ownership import (
+    assigned_farms, edit_history, record_version, farmer_record, farmer_scope, farm_record, farm_scope, managed_farmer,
+    organization, organization_scope, staff,
+)
 
 router = APIRouter(tags=["Farmer registry"])
 LOCATIONS = ("state", "district", "mandal", "village")
-PROJECTION = {"history": 0, "mobile_key": 0}
+PROJECTION = {"history": 0, "mobile_key": 0, "access_version": 0}
 ACRES_PER_HECTARE = 2.4710538147
 
 
@@ -68,6 +72,17 @@ class FarmerInput(FarmerContact):
 class FarmerEdit(FarmerContact):
     model_config = ConfigDict(extra="forbid")
     expected_version: int = Field(ge=0)
+
+
+class FarmerStatus(BaseModel):
+    status: Literal["active", "inactive"]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] | None = None
+
+    @model_validator(mode="after")
+    def require_deactivation_reason(self):
+        if self.status == "inactive" and not self.reason:
+            raise ValueError("Enter a reason for deactivating this farmer.")
+        return self
 
 
 class SectionInput(BaseModel):
@@ -240,6 +255,11 @@ def list_farmers(request: Request, user=Depends(user_required)):
                         "farms": stats.get("count", 0), "land_acres": stats.get("area", 0)}}
 
 
+def mobile_key(mobile):
+    key = "".join(ch for ch in mobile if ch.isdigit())
+    return key[2:] if len(key) == 12 and key.startswith("91") else key
+
+
 @router.post("/farmers", status_code=201, response_model=FarmerRecord)
 def create_farmer(data: FarmerInput, request: Request, user=Depends(user_required)):
     staff(user, "supervisor")
@@ -256,11 +276,6 @@ def create_farmer(data: FarmerInput, request: Request, user=Depends(user_require
         raise HTTPException(409, "This mobile number or email is already registered.") from None
     row.pop("mobile_key")
     return row
-
-
-def mobile_key(mobile):
-    key = "".join(ch for ch in mobile if ch.isdigit())
-    return key[2:] if len(key) == 12 and key.startswith("91") else key
 
 
 def can_edit_farmer(row, user):
@@ -303,6 +318,23 @@ def update_farmer(ident: str, data: FarmerEdit, request: Request, user=Depends(u
     return {key: value for key, value in updated.items() if key not in PROJECTION}
 
 
+@router.patch("/farmers/{ident}/status", status_code=204)
+def set_farmer_status(ident: str, data: FarmerStatus, request: Request, user=Depends(user_required)):
+    db = request.app.state.db
+    row = managed_farmer(db, ident, user)
+    stamp = now()
+    fields = {"status": data.status, "updated_at": stamp, "updated_by": user["name"]}
+    history = {"action": "set_status", "status": data.status, "at": stamp, "user_id": user["_id"]}
+    if data.status == "inactive":
+        fields["access_version"] = uuid4().hex
+        history["reason"] = data.reason
+    db.farmers.update_one(
+        {"_id": ident, "organization_id": row["organization_id"], "registered_by": user["_id"],
+         "status": {"$ne": data.status}},
+        {"$set": fields, "$push": {"history": history}},
+    )
+
+
 def latest_count(db, query):
     found = db.results.find_one({**query, "kind": "tree", "verification.count": {"$exists": True}},
                                 {"verification": 1, "survey_id": 1}, sort=[("verification.at", -1), ("_id", -1)])
@@ -323,7 +355,7 @@ def farmer_details(db, row, today, user):
     kept.update(can_edit_profile=can_edit_farmer(row, user), profile_history=edit_history(row, "edit_profile"))
     account = db.users.find_one({"_id": row["user_id"], "active": True, "role": "farmer",
                                  "organization_id": row["organization_id"]}, {"username": 1})
-    kept["account_active"] = bool(account)
+    kept["account_active"] = bool(account and row["status"] == "active")
     if account:
         kept["username"] = account.get("username", row["user_id"])
     return {"farmer": kept, "summary": {**harvest_metrics(harvests, today), "farms": len(farms),
@@ -412,10 +444,18 @@ def farmer_analysis_history(ident: str, request: Request, user=Depends(user_requ
 @router.post("/farmers/{ident}/photo", status_code=201)
 def upload_photo(ident: str, request: Request, photo: UploadFile = File(...), user=Depends(user_required)):
     staff(user, "supervisor")
-    db = request.app.state.db
-    row = farmer_record(db, ident, user)
+    row = farmer_record(request.app.state.db, ident, user)
     if row["registered_by"] != user["_id"] or row.get("photo_id"):
         raise HTTPException(403, "Only the registering supervisor can add the initial photograph.")
+    return save_photo(request, row, photo, user)
+
+
+@router.put("/farmers/{ident}/photo")
+def replace_photo(ident: str, request: Request, photo: UploadFile = File(...), user=Depends(user_required)):
+    return save_photo(request, managed_farmer(request.app.state.db, ident, user), photo, user)
+
+
+def profile_photo_bytes(photo):
     buffer = io.BytesIO()
     try:
         content = photo.file.read(5_000_001)
@@ -428,16 +468,28 @@ def upload_photo(ident: str, request: Request, photo: UploadFile = File(...), us
             image.convert("RGB").save(buffer, "JPEG")
     except (OSError, ValueError, Image.DecompressionBombError):
         raise HTTPException(422, "Choose a valid profile photograph up to 5 MB.") from None
+    return buffer.getvalue()
+
+
+def save_photo(request, row, photo, user):
+    content = profile_photo_bytes(photo)
     bucket = request.app.state.bucket
-    key = bucket.upload_from_stream("farmer-profile.jpg", buffer.getvalue(),
+    ident = row["_id"]
+    previous = row.get("photo_id")
+    key = bucket.upload_from_stream("farmer-profile.jpg", content,
                                     metadata={"farmer_id": ident, "organization_id": row["organization_id"]})
     stamp = now()
-    if not db.farmers.update_one({"_id": ident, "photo_id": {"$exists": False}}, {
+    if not request.app.state.db.farmers.update_one({
+        "_id": ident, "organization_id": row["organization_id"], "registered_by": user["_id"], "photo_id": previous,
+    }, {
         "$set": {"photo_id": str(key), "updated_at": stamp, "updated_by": user["name"]},
         "$push": {"history": {"action": "set_photo", "at": stamp, "user_id": user["_id"]}},
     }).modified_count:
         bucket.delete(key)
-        raise HTTPException(409, "A photograph has already been added.")
+        raise HTTPException(409, "The profile photograph changed. Refresh and try again.")
+    if previous:
+        with suppress(NoFile):
+            bucket.delete(ObjectId(previous))
     return {"saved": True}
 
 

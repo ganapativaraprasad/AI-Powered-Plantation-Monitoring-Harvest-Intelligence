@@ -1,36 +1,239 @@
-import { useId, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { Camera, Copy, Eye, EyeOff, LogOut, ShieldCheck } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, errorMessage, type User } from './api'
 import { t } from './language'
-import { Badge, EditDialog, EditHistory, Header, Panel, PasswordField, Pending, RecordDialog, prettyDate, useData } from './shared'
-import { Facts } from './farmers/tables'
-import { ModalDialog } from './popups'
+import { Badge, EditDialog, EditHistory, RecordDialog, PasswordField, Header, Panel, Pending, prettyDate, useData } from './shared'
+import { ModalDialog, useConfirm } from './popups'
+import './Profile.css'
 
-export function AccountProfile({user, signout, onUserChange}: {user: User; signout: () => Promise<void>;onUserChange:(user:User)=>void}) {
-  const [params,setParams]=useSearchParams()
-  const editingPassword=params.get('edit')==='password'
-  const editingProfile=user.role!=='farmer'&&params.get('edit')==='profile'
-  const profile=useData<User>(editingProfile?'/auth/me':'')
-  function closeEditor(){setParams({}, {replace:true})}
+type Preferences = {theme: 'light' | 'dark'; notifications_enabled: boolean}
+export type AccountDetails = {
+  organization_id: string; created_at?: string; work_phone?: string; job_title?: string;
+  photo_updated_at?: string; preferences: Preferences;
+  managers?: {_id: string; name: string; email: string}[];
+  assigned_farms?: number; assigned_areas?: number;
+}
+
+export function AccountProfile({user, signout, telugu, chooseLanguage, account, onUserChange}: {
+  user: User; signout: () => Promise<void>; telugu: boolean; chooseLanguage: (telugu: boolean) => void
+  onUserChange: (user: User) => void
+  account: ReturnType<typeof useData<AccountDetails>>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [changed, setChanged] = useState(false)
+  const [visible, setVisible] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [profileBusy, setProfileBusy] = useState(false)
+  const [profileError, setProfileError] = useState('')
+  const [draftPreferences, setDraftPreferences] = useState<Preferences>()
+  const photoInput = useRef<HTMLInputElement>(null)
+  const [photoUrl, setPhotoUrl] = useState('')
+  const details = account.data
+  const [params, setParams] = useSearchParams()
+  const editing = user.role !== 'farmer' && params.get('edit') === 'profile'
+  const editableProfile = useData<User>(editing ? '/auth/me' : '')
+  function showEditor(open: boolean) {
+    const next = new URLSearchParams(params)
+    if (open) next.set('edit', 'profile')
+    else next.delete('edit')
+    setParams(next, {replace: !open})
+  }
+  const sections = [
+    ['details', 'Account details'],
+    ...(user.role === 'supervisor' ? [['assignments', 'Assignments']] : []),
+    ['settings', 'Settings'],
+    ['security', 'Security'],
+  ]
+  const requestedSection = params.get('section')
+  const section = sections.some(([id]) => id === requestedSection) ? requestedSection : 'details'
+  const preferences = draftPreferences ?? details?.preferences
+  const photoVersion = details?.photo_updated_at
+  const confirm = useConfirm()
   const role = {admin:'Administrator', manager:'Manager', supervisor:'Supervisor', farmer:'Farmer'}[user.role]
-  return <>
-    <Header title="My Profile" action={<div className="actions">
-      {user.role==='farmer'?<Link className="button secondary" to="/my-profile/edit">{t('Edit Profile')}</Link>:
-        <button type="button" className="button secondary" onClick={()=>setParams({edit:'profile'})}>{t('Edit Profile')}</button>}
-      <button type="button" className="button secondary" onClick={()=>setParams({edit:'password'})}>{t('Edit Password')}</button>
-    </div>}/>
-    <Panel title="Account details"><Facts items={[
-      ['Name', user.name], ['Sign-in email', user.email], ['Role', t(role)], ['Status', <Badge value="active"/>],
-      ...(user.role==='farmer'?[]:[
-        ['Staff code',user.staff_code||'—'],['Job title',user.job_title||'—'],['Work phone',user.work_phone||'—'],
-        ['Base district',user.base_district||'—'],['Start date',prettyDate(user.start_date)],
-      ] as [string,string][]),
-    ]}/></Panel>
-    <EditHistory entries={user.profile_history}/>
-    {editingProfile&&(profile.error||!profile.data?<RecordDialog title={t('Edit Profile')} onClose={closeEditor}>
-      <Pending error={profile.error} retry={profile.reload}/></RecordDialog>:<AccountEdit profile={profile.data} close={closeEditor} saved={onUserChange}/>)}
-    {editingPassword&&<PasswordEditor signout={signout} close={closeEditor}/>}
-  </>
+  const initials = user.name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join('').toLocaleUpperCase()
+  useEffect(() => {
+    setPhotoUrl('')
+    if (!photoVersion) return
+    const controller = new AbortController()
+    let url = ''
+    void api.get<Blob>('/account/me/photo', {responseType:'blob', signal:controller.signal}).then(({data}) => {
+      if (controller.signal.aborted) return
+      url = URL.createObjectURL(data)
+      setPhotoUrl(url)
+    }).catch(err => { if (!controller.signal.aborted) setProfileError(errorMessage(err)) })
+    return () => { controller.abort(); if (url) URL.revokeObjectURL(url) }
+  }, [photoVersion])
+  useEffect(() => { setDraftPreferences(undefined) }, [details])
+  async function updateProfile(save: () => Promise<unknown>) {
+    setProfileBusy(true)
+    setProfileError('')
+    try { await save(); account.reload() }
+    catch (err) { setDraftPreferences(undefined); setProfileError(errorMessage(err)) }
+    finally { setProfileBusy(false) }
+  }
+  function savePreferences(next: Preferences) {
+    setDraftPreferences(next)
+    void updateProfile(() => api.put('/account/me/preferences', next))
+  }
+  async function copyEmail() {
+    try {
+      await navigator.clipboard.writeText(user.email)
+      setNotice(t('Email copied.'))
+    } catch {
+      setNotice(t('Select the email address to copy it.'))
+    }
+  }
+  async function leave() {
+    if (!changed && !await confirm(t('Sign out of this device?'))) return
+    setError('')
+    try { await signout() } catch (err) { setError(errorMessage(err)) }
+  }
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setError('')
+    const fields = new FormData(event.currentTarget)
+    if (fields.get('password') !== fields.get('confirm')) { setError(t('The passwords must match.')); return }
+    setBusy(true)
+    try {
+      await api.post('/auth/me/password', {current_password: fields.get('current'), new_password: fields.get('password')})
+      setChanged(true)
+    } catch (err) { setError(errorMessage(err)) } finally { setBusy(false) }
+  }
+  return <div className="account-profile">
+    <Header title="My Profile" action={user.role === 'farmer' ?
+      <Link className="button secondary" to="/my-profile/edit">{t('Edit Profile')}</Link> :
+      <button className="button secondary" onClick={() => showEditor(true)}>{t('Edit Profile')}</button>}/>
+    <section className="account-profile-identity" aria-label={t('Account details')}>
+      <div className="account-avatar-control">
+        {photoUrl ? <img className="account-profile-avatar" src={photoUrl} alt={user.name}/> :
+          <span className="account-profile-avatar" aria-hidden="true">{initials}</span>}
+        {details && <>
+          <button type="button" className="account-camera-button" disabled={profileBusy}
+            aria-label={t('Upload profile photo')} title={t('Upload profile photo')} onClick={() => photoInput.current?.click()}>
+            <Camera size={15} aria-hidden="true"/>
+          </button>
+          <input ref={photoInput} hidden type="file" accept="image/jpeg,image/png,image/webp" disabled={profileBusy}
+            onChange={event => {
+              const file = event.currentTarget.files?.[0]
+              event.currentTarget.value = ''
+              if (!file) return
+              if (file.size > 5_000_000) { setProfileError(t('Choose a valid profile photograph up to 5 MB.')); return }
+              const body = new FormData()
+              body.append('photo', file)
+              void updateProfile(() => api.put('/account/me/photo', body))
+            }}/>
+        </>}
+      </div>
+      <div><h2>{user.name}</h2><p>{user.job_title ? user.job_title + ' · ' : ''}{t(role)}</p></div>
+      <Badge value="active"/>
+    </section>
+    {profileError && <p role="alert" className="alert">{profileError}</p>}
+    {editing && (editableProfile.data && !editableProfile.error ?
+      <AccountEdit profile={editableProfile.data} close={() => showEditor(false)} saved={next => {
+        onUserChange(next)
+        account.reload()
+      }}/> : <RecordDialog title="Edit Profile" onClose={() => showEditor(false)}>
+        <Pending error={editableProfile.error} retry={editableProfile.reload}/>
+      </RecordDialog>)}
+    <nav className="tabs workflow-tabs" aria-label={t('Profile sections')}>
+      {sections.map(([id, label]) => <Link key={id} to={id === 'details' ? '/account' : '/account?section=' + id}
+        className={section === id ? 'active' : undefined} aria-current={section === id ? 'page' : undefined}>{t(label)}</Link>)}
+    </nav>
+    <div className="account-profile-content">
+      <div hidden={section !== 'details'}>
+        <Panel title="Account details">
+          <dl>
+            <dt>{t('Sign-in email')}</dt>
+            <dd className="account-email"><span>{user.email}</span>
+              <button type="button" className="icon-button" aria-label={t('Copy email')} title={t('Copy email')}
+                onClick={() => void copyEmail()}><Copy size={16} aria-hidden="true"/></button>
+              {notice && <span role="status">{notice}</span>}
+            </dd>
+            <dt>{t('Account ID')}</dt><dd>{user._id}</dd>
+            {details && <>
+              <dt>{t('Organization')}</dt><dd>{details.organization_id}</dd>
+              {details.created_at && <><dt>{t('Account created')}</dt><dd>{prettyDate(details.created_at)}</dd></>}
+              {user.role !== 'farmer' && <>
+                <dt>{t('Staff code')}</dt><dd>{user.staff_code || '—'}</dd>
+                <dt>{t('Work phone')}</dt><dd>{user.work_phone || details.work_phone || '—'}</dd>
+                <dt>{t('Job title')}</dt><dd>{user.job_title || details.job_title || '—'}</dd>
+                <dt>{t('Base district')}</dt><dd>{user.base_district || '—'}</dd>
+                <dt>{t('Start date')}</dt><dd>{prettyDate(user.start_date)}</dd>
+                <dt>{t('Preferred Language')}</dt><dd>{user.language === 'te' ? 'తెలుగు' : 'English'}</dd>
+              </>}
+            </>}
+          </dl>
+          {photoVersion && <div className="actions">
+            <button type="button" className="button secondary" disabled={profileBusy}
+              onClick={async () => {
+                if (await confirm(t('Remove profile photo?'))) await updateProfile(() => api.delete('/account/me/photo'))
+              }}>{t('Remove photo')}</button>
+          </div>}
+        </Panel>
+        <EditHistory entries={user.profile_history}/>
+      </div>
+      {user.role === 'supervisor' && <div hidden={section !== 'assignments'}>
+        {details ? <Panel title="Assignments">
+          <dl>
+            <dt>{t('Responsible Manager')}</dt>
+            <dd>{details.managers?.length ? details.managers.map(manager =>
+              <div key={manager._id}>{manager.name}<small>{manager.email}</small></div>) : '—'}</dd>
+            <dt>{t('Assigned farms')}</dt><dd>{details.assigned_farms}</dd>
+            <dt>{t('Assigned Areas')}</dt><dd>{details.assigned_areas}</dd>
+          </dl>
+          <Link className="button secondary" to="/areas">{t('Survey Areas')}</Link>
+        </Panel> : <Pending error={account.error} retry={account.reload}/>}
+      </div>}
+      <div hidden={section !== 'settings'}>
+        <Panel title="Settings">
+          {!preferences ? <Pending error={account.error} retry={account.reload}/> : <div className="form">
+            <label>{t('Appearance')}<select value={preferences.theme} disabled={profileBusy}
+              onChange={event => {
+                const theme = event.target.value as Preferences['theme']
+                savePreferences({...preferences, theme})
+              }}>
+              <option value="light">{t('Light theme')}</option><option value="dark">{t('Dark theme')}</option>
+            </select></label>
+            {user.role !== 'admin' && <label className="account-notification-toggle">
+              <input type="checkbox" checked={preferences.notifications_enabled} disabled={profileBusy} onChange={event => {
+                const notifications_enabled = event.target.checked
+                savePreferences({...preferences, notifications_enabled})
+              }}/>
+              <span>{t('Receive in-app notifications')}</span>
+            </label>}
+          </div>}
+          <div className="actions" role="group" aria-label={t('Display language')}>
+            <button type="button" className={telugu ? 'button secondary' : 'button'} aria-pressed={!telugu} onClick={() => chooseLanguage(false)}>English</button>
+            <button type="button" className={telugu ? 'button' : 'button secondary'} aria-pressed={telugu} onClick={() => chooseLanguage(true)}>తెలుగు</button>
+          </div>
+        </Panel>
+      </div>
+      <div hidden={section !== 'security'}>
+      <Panel title="Security">
+        <h3><ShieldCheck size={19} aria-hidden="true"/>{t('Change password')}</h3>
+        {changed ? <p role="status">{t('Password changed. Sign in again with your new password.')}</p> :
+          <form className="form" onSubmit={submit}>
+            <label>{t('Current password')}<input name="current" type={visible ? 'text' : 'password'} autoComplete="current-password" required maxLength={256}/></label>
+            <div className="account-profile-passwords">
+              <label>{t('New Password')}<input name="password" type={visible ? 'text' : 'password'} autoComplete="new-password" required minLength={5} maxLength={256}/></label>
+              <label>{t('Confirm Password')}<input name="confirm" type={visible ? 'text' : 'password'} autoComplete="new-password" required minLength={5} maxLength={256}/></label>
+            </div>
+            <div className="actions">
+              <button className="button" disabled={busy}>{t('Change password')}</button>
+              <button type="button" className="button secondary" onClick={() => setVisible(value => !value)}>
+                {visible ? <EyeOff size={16}/> : <Eye size={16}/>} {t(visible ? 'Hide passwords' : 'Show passwords')}
+              </button>
+            </div>
+          </form>}
+        {error && <p role="alert" className="alert">{error}</p>}
+        <div className="account-profile-session">
+          <button type="button" className="button secondary" disabled={busy} onClick={() => void leave()}><LogOut size={16}/>{t('Sign out')}</button>
+        </div>
+      </Panel>
+      </div>
+    </div>
+  </div>
 }
 
 export function PasswordEditor({signout,close}:{signout:()=>Promise<void>;close:()=>void}) {

@@ -67,9 +67,12 @@ export function StaffManagement({ user }: { user: User }) {
   const [role, setRole] = useState<'manager' | 'supervisor'>(admin ? 'manager' : 'supervisor')
   const [manager, setManager] = useState<Person>()
   const [editing, setEditing] = useState<Person>()
+  const [active, setActive] = useState(true)
+  const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const needsReason = !admin && editing?.active && !active
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setError('')
     const fields = new FormData(event.currentTarget)
@@ -83,11 +86,12 @@ export function StaffManagement({ user }: { user: User }) {
   async function change(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (!editing) return
     const fields = new FormData(event.currentTarget)
+    if (needsReason && !reason.trim()) return
     setError('')
     if(fields.get('password')!==fields.get('confirm')){setError(t('The passwords must match.'));return}
     setBusy(true)
     try {
-      await api.patch('/administration/staff/' + editing._id, { ...staffPayload(fields), active: fields.get('status') === 'active',
+      await api.patch('/administration/staff/' + editing._id, { ...staffPayload(fields), active, reason: needsReason ? reason.trim() : undefined,
         password: fields.get('password') || undefined,expected_version:editing.profile_version??0 })
       setEditing(undefined); setNotice(t('Staff account updated.')); page.reload()
     } catch (err) { setError(errorMessage(err)) } finally { setBusy(false) }
@@ -114,7 +118,7 @@ export function StaffManagement({ user }: { user: User }) {
           {label:'Status',key:'active',value:person=><Badge value={person.active?'active':'inactive'}/>},
           {label:'Assigned farms',numeric:true,value:person=><Link to={'/farm-assignments?'+new URLSearchParams({[person.role+'_id']:person._id})}>{person.farm_count}</Link>},
           {label:'Open surveys',numeric:true,value:person=>!admin&&person.open_surveys>0?<Link to={'/history?'+new URLSearchParams({supervisor:person._id,supervisor_name:person.name,open_only:'true',assigned_only:'true'})}>{person.open_surveys}</Link>:person.open_surveys},
-          {label:'Actions',value:person=><button className="button secondary" onClick={()=>{setEditing(person);setError('');setNotice('')}}>{t(person.role==='supervisor'?'Edit Supervisor':'Manage account')}</button>},
+          {label:'Actions',value:person=><button className="button secondary" onClick={()=>{setEditing(person);setActive(person.active);setReason('');setError('');setNotice('')}}>{t(person.role==='supervisor'?'Edit Supervisor':'Manage account')}</button>},
         ]}/>
         <Pager total={page.data.total} offset={controls.offset} limit={controls.limit} change={controls.turn}/>
       </>}
@@ -133,13 +137,14 @@ export function StaffManagement({ user }: { user: User }) {
     {editing && <RecordDialog title={editing.name} onClose={() => { if (!busy) setEditing(undefined) }}>
       <form className="form" onSubmit={change}>
         <StaffFields person={editing}/>
-        <label>{t('Status')}<select name="status" defaultValue={editing.active ? 'active' : 'inactive'}><option value="active">{t('Active')}</option><option value="inactive">{t('Inactive')}</option></select></label>
+        <label>{t('Status')}<select value={active ? 'active' : 'inactive'} onChange={event=>setActive(event.target.value==='active')}><option value="active">{t('Active')}</option><option value="inactive">{t('Inactive')}</option></select></label>
+        {needsReason && <label>{t('Deactivation reason')} *<textarea required maxLength={1000} rows={3} value={reason} onChange={event=>setReason(event.target.value)}/></label>}
         <details><summary>{t('Edit password')}</summary><div className="filter-grid">
           <PasswordField label="New password (optional)" name="password" minLength={5} maxLength={256} autoComplete="new-password"/>
           <PasswordField label="Confirm Password" name="confirm" minLength={5} maxLength={256} autoComplete="new-password"/>
         </div></details>
         {error && <p role="alert" className="alert">{error}</p>}
-        <button className="button" disabled={busy}>{t('Save changes')}</button>
+        <button className="button" disabled={busy || (needsReason && !reason.trim())}>{t('Save changes')}</button>
       </form>
     </RecordDialog>}
   </>
