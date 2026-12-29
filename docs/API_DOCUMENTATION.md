@@ -6,12 +6,15 @@ Base path is `/api/v1`. [Live OpenAPI](http://127.0.0.1:8000/docs) provides the 
 | --- | --- |
 | POST /auth/login, /auth/refresh, /auth/logout | Start, rotate or revoke sessions |
 | GET /auth/me, /areas | Profile and scoped land assignments |
+| PATCH /auth/me/profile | Edit your staff contact details and language using the last profile version |
 | GET /survey-lands | Paged geographic records for farms assigned to the signed-in supervisor or manager |
 | PUT /farms/{id}/boundary?version=N | Assigned supervisor imports a GeoJSON Polygon using the last read boundary version (zero for a first import) |
 | GET, POST /surveys | Filter and page surveys, or create a survey on a registered farm |
 | GET /surveys/{id} | Survey, results, current job and candidate IDs |
+| PATCH /surveys/{id} | Edit draft or recheck survey details using the last survey revision |
 | POST /surveys/{id}/images | Multipart image, view (top or close), optional captured_on ISO date. The survey must belong to an active farmer and farm |
 | GET, DELETE /surveys/{id}/images/{image_id} | Authorized original download and pre-analysis removal |
+| PATCH /surveys/{id}/images/{image_id} | Correct image type and capture date before analysis |
 | GET /fruit/models | Configured Gemini models with optional account check |
 | POST /fruit/analyze, /fruit/analyze-batch, /fruit/analyze-multiview | Queue explicit stored close-view image IDs |
 | POST /tree-count/analyze | Queue top-view image IDs |
@@ -19,6 +22,7 @@ Base path is `/api/v1`. [Live OpenAPI](http://127.0.0.1:8000/docs) provides the 
 | GET /fruit/results, /tree-count/results | Page survey-scoped results by survey_id. Add /{id} for one result |
 | GET /tree-count/status | Provider name and simulation flag |
 | POST /surveys/{id}/decision | Validated review, submit, note, recheck, reject, approve or progress |
+| PATCH /surveys/{id}/harvest-plan | Responsible manager reschedules a pending approved harvest with a reason |
 | PUT /fruit/evaluation/{id} | Independently verified manager label and source |
 | GET /fruit/evaluation/metrics | Accuracy, coverage, class metrics and observed timing pairs |
 | GET /notifications, PATCH /notifications/{id} | List and acknowledge notices |
@@ -31,6 +35,8 @@ All routes use `/api/v1` and the existing role and session rules.
 | --- | --- |
 | GET, POST /farmers | Organization directory and summary, or Supervisor registration |
 | GET /farmers/me, /farmers/{id} | Farmer 360° and summary, including latest verified count and recent analysis |
+| PATCH /farmers/{id} | Farmer or registering supervisor updates contact and address details |
+| PATCH /farms/{id}, /farms/{id}/sections/{section_id} | Assigned supervisor edits farm or section metadata using the last farm metadata version |
 | GET, POST /farmers/{id}/photo | Scoped profile photograph, or first upload by the registering Supervisor |
 | POST /auth/farmer-invitations/{id} | Registering Supervisor generates an expiring single-use activation token |
 | POST /auth/activate-farmer | Farmer exchanges the token for account activation with their chosen password |

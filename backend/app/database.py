@@ -16,6 +16,8 @@ def connect(settings):
 def prepare(db):
     db.users.create_index("email", unique=True)
     db.users.create_index("username", unique=True, sparse=True)
+    db.users.create_index([("organization_id", 1), ("staff_code", 1)], unique=True,
+                          partialFilterExpression={"staff_code": {"$gt": ""}})
     db.sessions.create_index("expires", expireAfterSeconds=0)
     db.areas.create_index([("supervisor_id", 1), ("manager_id", 1)])
     for field in ("supervisor_id", "manager_id"):
@@ -43,6 +45,8 @@ def prepare(db):
     db.farmers.create_index([("organization_id", 1), ("name", 1)])
     db.farms.create_index([("boundary", "2dsphere")])
     db.farms.create_index([("organization_id", 1), ("farmer_id", 1), ("name", 1)])
+    for field in ("manager_id", "supervisor_id"):
+        db.farms.create_index([("organization_id", 1), (field, 1), ("status", 1), ("assignment.next_visit_on", 1)])
     db.harvest_records.create_index([("organization_id", 1), ("farm_id", 1), ("event_reference", 1)], unique=True)
     db.harvest_records.create_index([("organization_id", 1), ("farmer_id", 1), ("actual_date", -1)])
     db.surveys.create_index([("organization_id", 1), ("farmer_id", 1), ("farm_id", 1), ("updated_at", -1)])

@@ -377,6 +377,11 @@ td strong { font-weight: 650; }
 .form { display: grid; gap: var(--space-3); }
 .form.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .form .button { justify-self: start; }
+.password-field { display: grid; gap: var(--space-1); min-width: 0; }
+.password-control { position: relative; }
+.password-control input:not([type="checkbox"], [type="radio"], [type="file"]) { padding-inline-end: 2.75rem; }
+.password-control .icon-button { position: absolute; inset-inline-end: .25rem; top: 50%; transform: translateY(-50%); }
+.field-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
 .gemini-access-button { align-self: end; }
 .gemini-access-status { grid-column: 1 / -1; }
 label, .value-help {

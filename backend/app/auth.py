@@ -2,6 +2,7 @@ from datetime import timedelta
 from hashlib import sha256
 from re import fullmatch
 from secrets import compare_digest, token_urlsafe
+from typing import Literal
 from uuid import uuid4
 
 import jwt
@@ -9,12 +10,13 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from .database import now
-from .ownership import farmer_record, staff
+from .ownership import edit_history, farmer_record, record_version, staff
 
 DEMO_FARMER_USERNAMES = ("farmer", "farmer2", "farmer3")
 
@@ -31,13 +33,28 @@ class Login(BaseModel):
 
 
 def public(user):
-    return {key: user[key] for key in ("_id", "email", "name", "role", "language") if key in user}
+    keys = ("_id", "email", "name", "role", "language")
+    if user["role"] in ("supervisor", "manager", "admin"):
+        keys += ("staff_code", "job_title", "work_phone", "base_district", "start_date")
+    result = {key: user[key] for key in keys if key in user}
+    if user["role"] != "farmer":
+        result.update(profile_version=user.get("profile_version", 0), profile_history=edit_history(user, "edit_profile"))
+    return result
 
 
-def active_account(db, user):
-    return bool(user and (user["role"] != "farmer" or db.farmers.find_one({
+def account_profile(db, user):
+    if not user or user["role"] != "farmer":
+        return user
+    profile = db.farmers.find_one({
         "_id": user["_id"], "user_id": user["_id"], "organization_id": user["organization_id"], "status": "active",
-    }, {"_id": 1})))
+    }, {"name": 1, "language": 1, "_id": 0})
+    return {**user, **profile} if profile else None
+
+
+def validate_work_phone(value):
+    if value and (not fullmatch(r"\+?[0-9 ()-]+", value) or not 10 <= sum(ch.isdigit() for ch in value) <= 15):
+        raise ValueError("Enter a valid work phone number.")
+    return value
 
 
 def failure():
@@ -73,8 +90,8 @@ def user_required(request: Request, credential: HTTPAuthorizationCredentials | N
     db = request.app.state.db
     if not db.sessions.find_one({"_id": claims["sid"], "user_id": claims["sub"], "expires": {"$gt": now()}}):
         raise failure()
-    user = db.users.find_one({"_id": claims["sub"], "active": True})
-    if not active_account(db, user):
+    user = account_profile(db, db.users.find_one({"_id": claims["sub"], "active": True}))
+    if not user:
         raise failure()
     return user
 
@@ -116,7 +133,8 @@ def login(data: Login, request: Request, response: Response):
         passwords.verify(user["password_hash"] if user else dummy, data.password)
     except VerificationError:
         raise HTTPException(401, "Login or password is incorrect.") from None
-    if not active_account(db, user):
+    user = account_profile(db, user)
+    if not user:
         raise HTTPException(401, "Login or password is incorrect.")
     nonce = token_urlsafe(32)
     session = {"_id": uuid4().hex, "user_id": user["_id"], "refresh_hash": digest(nonce),
@@ -137,8 +155,8 @@ def refresh(request: Request, response: Response):
     if not db.sessions.update_one({"_id": record["_id"], "refresh_hash": record["refresh_hash"]},
                                   {"$set": {"refresh_hash": digest(nonce)}}).modified_count:
         raise failure()
-    user = db.users.find_one({"_id": record["user_id"], "active": True})
-    if not active_account(db, user):
+    user = account_profile(db, db.users.find_one({"_id": record["user_id"], "active": True}))
+    if not user:
         raise failure()
     return issue(request, response, user, record, nonce)
 
@@ -158,6 +176,41 @@ def logout(request: Request, response: Response):
 @router.get("/me")
 def me(user=Depends(user_required)):
     return public(user)
+
+
+class AccountDetails(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    expected_version: int = Field(ge=0)
+    name: str = Field(min_length=1, max_length=150)
+    work_phone: str = Field("", max_length=24)
+    base_district: str = Field("", max_length=100)
+    language: Literal["en", "te"]
+
+    @field_validator("work_phone")
+    @classmethod
+    def phone_format(cls, value):
+        return validate_work_phone(value)
+
+
+@router.patch("/me/profile")
+def update_profile(data: AccountDetails, request: Request, user=Depends(user_required)):
+    origin_check(request)
+    staff(user, "supervisor", "manager", "admin")
+    version = record_version(user, "profile_version", data.expected_version)
+    changes = {key: value for key, value in data.model_dump(exclude={"expected_version"}).items()
+               if value != user.get(key, "")}
+    if not changes:
+        return public(user)
+    updated = request.app.state.db.users.find_one_and_update(
+        {"_id": user["_id"], "active": True, "role": user["role"], "profile_version": version},
+        {"$set": changes, "$inc": {"profile_version": 1}, "$push": {"history": {
+            "action": "edit_profile", "at": now(), "user_id": user["_id"], "user_name": data.name,
+            "fields": sorted(changes),
+        }}}, return_document=ReturnDocument.AFTER,
+    )
+    if not updated:
+        raise HTTPException(409, "This record changed. Refresh it before saving again.")
+    return public(updated)
 
 
 class PasswordChange(BaseModel):
@@ -200,9 +253,9 @@ def invite_farmer(ident: str, request: Request, response: Response, user=Depends
     email = row["email"] or ident.lower() + "@farmer.invalid"
     try:
         db.users.update_one({"_id": ident, "active": False}, {
-            "$setOnInsert": {"name": row["name"], "email": email, "role": "farmer", "active": False,
-                             "organization_id": row["organization_id"], "language": row["language"]},
-            "$set": {"invitation_hash": digest(secret), "invitation_expires": expires},
+            "$setOnInsert": {"role": "farmer", "active": False, "organization_id": row["organization_id"]},
+            "$set": {"name": row["name"], "email": email, "language": row["language"],
+                     "invitation_hash": digest(secret), "invitation_expires": expires},
         }, upsert=True)
     except DuplicateKeyError:
         raise HTTPException(409, "This login is already active or its email is in use.") from None

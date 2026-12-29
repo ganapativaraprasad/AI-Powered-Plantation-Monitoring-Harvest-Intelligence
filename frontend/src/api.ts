@@ -1,5 +1,6 @@
 import { t } from './language'
 import axios from 'axios'
+import type { EditEvent } from './types'
 
 export const readTimeout = 15_000
 
@@ -7,7 +8,9 @@ export const api = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000/api/v1', withCredentials: true,
 })
 let token: string | null = null
-export type User = { _id: string; name: string; email: string; role: 'admin' | 'supervisor' | 'manager' | 'farmer'; language?: string }
+export type User = { _id: string; name: string; email: string; role: 'admin' | 'supervisor' | 'manager' | 'farmer'; language?: string;
+  staff_code?:string;job_title?:string;work_phone?:string;base_district?:string;start_date?:string|null;
+  profile_version?:number;profile_history?:EditEvent[] }
 type Session = { user: User; access_token: string }
 let renewing: Promise<User> | null = null
 export function refreshSession() {

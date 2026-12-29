@@ -7,13 +7,13 @@ from uuid import uuid4
 from bson import ObjectId
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 
 from .auth import role, user_required
 from .database import now
 from .harvests import Completion, actual_values, local_today
-from .ownership import assigned_farms, capture_allowed, context, farm_record, organization, organization_scope, staff
+from .ownership import assigned_farms, capture_allowed, context, farm_record, organization, organization_scope, record_version, staff
 
 router = APIRouter(tags=["Survey workflow"])
 EDITABLE = {"draft", "recheck"}
@@ -27,6 +27,29 @@ class NewSurvey(BaseModel):
     survey_date: date
     notes: str = Field("", max_length=3000)
     analysis_mode: Literal["tree", "fruit", "both"] | None = None
+
+
+class SurveyEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(ge=0)
+    survey_date: date
+    notes: str = Field("", max_length=3000)
+    section_id: str | None = None
+    analysis_mode: Literal["tree", "fruit", "both"] | None = None
+
+
+class ImageEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(ge=0)
+    view: Literal["top", "close"]
+    captured_on: date | None = None
+
+
+class HarvestPlanEdit(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    expected_revision: int = Field(ge=0)
+    approved_date: date
+    reason: str = Field(min_length=1, max_length=1000)
 
 
 class Decision(BaseModel):
@@ -185,6 +208,12 @@ def overview(request: Request, survey_date: date, user=Depends(user_required)):
 @router.get("/surveys")
 def surveys(request: Request, state: str | None = None, area: str | None = None, supervisor: str | None = None,
             farmer_id: str | None = None, farm_id: str | None = None,
+            survey_from: date | None = None, survey_to: date | None = None,
+            harvest_from: date | None = None, harvest_to: date | None = None,
+            analysis_mode: Literal["tree", "fruit", "both"] | None = None,
+            author_role: Literal["supervisor", "farmer"] | None = None,
+            execution: Literal["not_started", "in_progress", "completed", "overdue"] | None = None,
+            assigned_only: bool = False, open_only: bool = False, order: Literal["updated", "newest", "oldest"] = "updated",
             for_upload: bool = False, for_review: bool = False, q: str | None = Query(None, max_length=100), offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100), user=Depends(user_required)):
     query = scope(user, request.app.state.db)
     if for_upload:
@@ -218,11 +247,32 @@ def surveys(request: Request, state: str | None = None, area: str | None = None,
         query["state"] = {"$in": ["draft", "recheck", "supervisor_review"]} if state == "reviewable" else state
     if supervisor and user["role"] == "manager":
         query["supervisor_id"] = supervisor
+    if assigned_only and user["role"] == "manager":
+        query["manager_id"] = user["_id"]
+    if open_only:
+        query.setdefault("$and", []).append({"state": {"$nin": ["approved", "rejected"]}})
+    if analysis_mode:
+        query["analysis_mode"] = analysis_mode
+    if author_role:
+        query.setdefault("$and", []).append({"author_role": author_role if author_role == "farmer" else {"$in": ["supervisor", None]}})
+    for field, start, end in (("survey_date", survey_from, survey_to), ("plan.approved_date", harvest_from, harvest_to)):
+        if start and end and start > end:
+            raise HTTPException(422, "The start date must be on or before the end date.")
+        if start or end:
+            query[field] = {op: value.isoformat() for op, value in (("$gte", start), ("$lte", end)) if value}
+    if execution:
+        query.setdefault("$and", []).append({"state": "approved"})
+        if execution == "overdue":
+            query["plan.progress"] = {"$ne": "completed"}
+            query.setdefault("$and", []).append({"plan.approved_date": {"$lt": local_today(request).isoformat()}})
+        else:
+            query["plan.progress"] = {"$in": ["not_started", None]} if execution == "not_started" else execution
     if q and q.strip():
         match = {"$regex": escape(q.strip()), "$options": "i"}
         query["$or"] = [{field: match} for field in ("_id", "area_name", "section", "supervisor_name", "state", "farmer_name", "farm_name")]
     store = request.app.state.db.surveys
-    return {"items": list(store.find(query, {"reports": 0}).sort("updated_at", -1).skip(offset).limit(limit)),
+    order_key, direction = {"updated": ("updated_at", -1), "newest": ("survey_date", -1), "oldest": ("survey_date", 1)}[order]
+    return {"items": list(store.find(query, {"reports": 0}).sort([(order_key, direction), ("_id", 1)]).skip(offset).limit(limit)),
             "total": store.count_documents(query)}
 
 
@@ -236,7 +286,11 @@ def active_destination(db, farm_id, farmer_id, user):
 @router.post("/surveys", status_code=201)
 def create(data: NewSurvey, request: Request, user=Depends(user_required)):
     staff(user, "supervisor", "farmer")
-    db = request.app.state.db
+    with request.app.state.assignment_lock:
+        return create_survey(data, request.app.state.db, user)
+
+
+def create_survey(data, db, user):
     if user["role"] == "supervisor" and not data.farmer_id:
         raise HTTPException(422, "Select a farmer before selecting a farm.")
     if data.area_id:
@@ -259,7 +313,7 @@ def create(data: NewSurvey, request: Request, user=Depends(user_required)):
               "created_at": now(), "updated_at": now()}
     if data.analysis_mode:
         survey["analysis_mode"] = data.analysis_mode
-    request.app.state.db.surveys.insert_one(survey)
+    db.surveys.insert_one(survey)
     return survey
 
 
@@ -275,6 +329,37 @@ def detail(ident: str, request: Request, user=Depends(user_required)):
     return {"survey": row, "candidates": candidates(db, row),
             "results": list(db.results.find({"survey_id": ident}).sort("created_at", -1)),
             "job": db.jobs.find_one({"survey_id": ident}, sort=[("created_at", -1)])}
+
+
+@router.patch("/surveys/{ident}")
+def update_survey(ident: str, data: SurveyEdit, request: Request, user=Depends(user_required)):
+    db = request.app.state.db
+    with request.app.state.assignment_lock:
+        survey = get_survey(db, ident, user)
+        capture_allowed(survey, user)
+        editable(survey)
+        record_version(survey, "revision", data.expected_revision)
+        updates = data.model_dump(mode="json", exclude_unset=True, exclude={"expected_revision"})
+        if "notes" in updates:
+            updates["notes"] = updates["notes"].strip()
+        changes = {key: value for key, value in updates.items() if survey.get(key) != value}
+        if {"section_id", "analysis_mode"} & changes.keys() and survey["images"]:
+            raise HTTPException(409, "The section and analysis module can change only before uploading images.")
+        if "section_id" in changes:
+            farm, _ = active_destination(db, survey["farm_id"], survey["farmer_id"], user)
+            section = next((row for row in farm["sections"]
+                            if row["_id"] == data.section_id and row["status"] == "active"), None)
+            if data.section_id and not section:
+                raise HTTPException(422, "Choose an active section from this farm.")
+            changes["section"] = section["name"] if section else ""
+        if not changes:
+            return survey
+
+        def apply(row):
+            row.update(changes)
+            row["history"].append({"action": "edit_survey", "user": user["name"], "at": now()})
+
+        return revise(db, survey, apply)
 
 
 @router.post("/surveys/{ident}/images", status_code=201)
@@ -329,6 +414,60 @@ def download(ident: str, image_id: str, request: Request, user=Depends(user_requ
     with request.app.state.bucket.open_download_stream(ObjectId(item["grid_id"])) as file:
         return Response(file.read(), media_type=item["mime"], headers={"Cache-Control": "private, no-store",
                                                                        "X-Content-Type-Options": "nosniff"})
+
+
+@router.patch("/surveys/{ident}/images/{image_id}")
+def update_image(ident: str, image_id: str, data: ImageEdit, request: Request, user=Depends(user_required)):
+    db = request.app.state.db
+    survey = get_survey(db, ident, user)
+    capture_allowed(survey, user)
+    editable(survey)
+    record_version(survey, "revision", data.expected_revision)
+    item = stored_image(survey, image_id)
+    if db.results.find_one({"survey_id": ident, "image_ids": image_id}, {"_id": 1}):
+        raise HTTPException(409, "An analyzed image is retained as survey evidence.")
+    require_analysis_mode(survey, "tree" if data.view == "top" else "fruit")
+    if any(photo["_id"] != image_id and photo["digest"] == item["digest"] and photo["view"] == data.view
+           for photo in survey["images"]):
+        raise HTTPException(409, "This image has already been uploaded to this category.")
+    captured_on = data.captured_on.isoformat() if data.captured_on else None
+    if (data.view, captured_on) == (item["view"], item.get("captured_on")):
+        return item
+
+    def apply(row):
+        stored_image(row, image_id).update(view=data.view, captured_on=captured_on)
+        row["history"].append({"action": "edit_image", "user": user["name"], "at": now(), "notes": item["name"]})
+
+    return stored_image(revise(db, survey, apply), image_id)
+
+
+@router.patch("/surveys/{ident}/harvest-plan")
+def reschedule_harvest(ident: str, data: HarvestPlanEdit, request: Request, user=Depends(user_required)):
+    role(user, "manager")
+    db = request.app.state.db
+    survey = get_survey(db, ident, user)
+    if survey["manager_id"] != user["_id"]:
+        raise HTTPException(403, "Only the responsible manager can edit this harvest plan.")
+    plan = survey.get("plan") or {}
+    if survey["state"] != "approved" or not plan or plan.get("actual_date") or plan.get("progress") == "completed":
+        raise HTTPException(409, "Only a pending approved harvest can be rescheduled.")
+    record_version(survey, "revision", data.expected_revision)
+    if data.approved_date < local_today(request):
+        raise HTTPException(422, "Choose today or a future harvest date.")
+    approved = data.approved_date.isoformat()
+    previous = plan["approved_date"]
+    if approved == previous:
+        return {"plan": plan, "revision": survey["revision"]}
+    stamp = now()
+
+    def apply(row):
+        row["plan"].update(approved_date=approved, rescheduled_by=user["_id"], rescheduled_at=stamp)
+        row["history"].append({"action": "reschedule_harvest", "user": user["name"], "at": stamp,
+                               "notes": data.reason, "previous_date": previous, "new_date": approved})
+
+    updated = revise(db, survey, apply)
+    survey_notice(db, updated, "rescheduled", [survey["supervisor_id"], survey.get("farmer_id")])
+    return {"plan": updated["plan"], "revision": updated["revision"]}
 
 
 @router.delete("/surveys/{ident}/images/{image_id}", status_code=204)

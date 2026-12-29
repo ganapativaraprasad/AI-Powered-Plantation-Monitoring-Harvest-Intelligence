@@ -62,12 +62,17 @@ class GeminiTreeProvider:
     name = "gemini"
     missing_key_message = "Set GEMINI_API_KEY in backend/.env or the server environment to enable tree counting."
 
-    def __init__(self, api_key: str):
+    def __init__(self, api_key: str, *, preferred_verifier: str = ""):
+        from backend.fruit_engine.rate_limiter import RateLimiter
         from backend.tree_count.batch import ScanCheckpoints
-        from .engine import FruitEngine
+        from .engine import MODELS, FruitEngine
 
         self._api_key = api_key
         self._checkpoints = ScanCheckpoints()
+        self._request_limiter = RateLimiter()
+        self._request_limits = {model: (max(1, rpm * 4 // 5), 250_000, daily)
+                                for model, (_, _, rpm, daily) in MODELS.items()}
+        self._preferred_verifier = preferred_verifier if preferred_verifier in MODELS else None
         # Model discovery must use the tree provider credential, including separate tree projects.
         self._model_catalog = FruitEngine()
 
@@ -79,27 +84,34 @@ class GeminiTreeProvider:
         from backend.tree_count.gemini import DEFAULT_MODEL
 
         settings = replace(self._model_catalog.settings(), api_key=self._api_key, model=DEFAULT_MODEL)
-        return self._model_catalog.models(check, settings=settings)
+        catalog = self._model_catalog.models(check, settings=settings)
+        catalog["preferred_verification_model"] = self._preferred_verifier
+        return catalog
 
     def resolve_config(self, config):
         from .engine import AnalysisError
 
-        if not config.model and not config.verification_model:
+        explicit_verifier = config.verification_model if config.verify and config.verification_model != "primary" else None
+        if not config.model and not explicit_verifier:
             return config
         catalog = self.models(check=True)
         available = {item["id"] for item in catalog["models"] if item["available"]}
         model = config.model or catalog["default"]
         if model not in available:
             raise AnalysisError("The selected Gemini model is unavailable for this key. Choose a model listed for this project.", "model")
-        if config.verify and config.verification_model and config.verification_model not in available:
+        if explicit_verifier and explicit_verifier not in available:
             raise AnalysisError("The verification model is unavailable for this key. Choose another model or use the primary model.", "model")
         return config.model_copy(update={"model": model})
 
     @contextmanager
-    def batch(self, **options):
+    def batch(self, *, verification_model=None, **options):
         from backend.tree_count.batch import TreeBatch
 
-        batch = TreeBatch(self._api_key, self._checkpoints, **options)
+        preferred = self._preferred_verifier if not verification_model else None
+        batch = TreeBatch(self._api_key, self._checkpoints, **options,
+                          verification_model=None if verification_model == "primary" else verification_model,
+                          preferred_verifier=preferred, request_limiter=self._request_limiter,
+                          request_limits=self._request_limits)
         try:
             yield GeminiBatchAdapter(batch)
         finally:
@@ -144,11 +156,11 @@ class GeminiBatchAdapter:
         )
 
 
-def provider_for(name, api_key="") -> TreeProvider | None:
+def provider_for(name, api_key="", *, preferred_verifier="") -> TreeProvider | None:
     if name == "mock":
         return MockTreeProvider()
     if name == "gemini":
-        return GeminiTreeProvider(api_key)
+        return GeminiTreeProvider(api_key, preferred_verifier=preferred_verifier)
     if name == "disabled":
         return None
     raise ValueError("Unknown TREE_COUNT_PROVIDER")

@@ -40,7 +40,7 @@ class StubEngine(FruitEngine):
     def resolve_config(self, config):
         return config
 
-    def analyze(self, images, config, capture_date, progress=None):
+    def analyze(self, images, config, capture_date, progress=None, *, stop=None):
         return {"filename": images[0].filename, "serving_model": "fixture",
                 "analysis_mode": config.mode, "assessment": {"fruit_identification": "oil palm"},
                 "validated_maturity": "ripe (provisional)", "validated_harvest_status": "attached_to_tree",
@@ -143,6 +143,102 @@ class WorkflowTests(unittest.TestCase):
         out = BytesIO()
         Image.new("RGB", (128, 128), color).save(out, format="PNG")
         return out.getvalue()
+
+    def test_analysis_cancellation_preserves_saved_work_and_unlocks_both_surveys(self):
+        supervisor = self.login("supervisor")
+        manager = self.login("manager")
+        destination = register_test_farm(self.client, supervisor)
+
+        def setup(colors):
+            created = self.client.post("/api/v1/surveys", headers=supervisor,
+                                       json={**destination, "survey_date": date.today().isoformat()})
+            self.assertEqual(created.status_code, 201, created.text)
+            survey = created.json()
+            ids = []
+            for color in colors:
+                response = self.client.post(f"/api/v1/surveys/{survey['_id']}/images", headers=supervisor,
+                                            data={"view": "top"}, files={"image": (color+".png", self.photo(color), "image/png")})
+                self.assertEqual(response.status_code, 201, response.text)
+                ids.append(response.json()["_id"])
+            return {"survey_id": survey["_id"], "image_ids": ids}
+
+        first = setup(["green", "yellow", "orange"])
+        second = setup(["blue"])
+        route = "/api/v1/tree-count/analyze"
+        entered = Event()
+        tree = self.app.state.tree
+        analyze = tree.analyze
+
+        def stop_second(survey_id, image, content, *, telemetry, **options):
+            if image["_id"] == first["image_ids"][1]:
+                entered.set()
+                telemetry.stop.wait(8)
+                telemetry.check_stop()
+            return analyze(survey_id, image, content, telemetry=telemetry, **options)
+
+        with patch.object(tree, "analyze", side_effect=stop_second) as mocked:
+            response = self.client.post(route, headers=supervisor, json=first)
+            self.assertEqual(response.status_code, 202, response.text)
+            running = response.json()["_id"]
+            self.assertTrue(entered.wait(6))
+            response = self.client.post(route, headers=supervisor, json=second)
+            self.assertEqual(response.status_code, 202, response.text)
+            queued = response.json()["_id"]
+            self.assertEqual(self.client.post(f"/api/v1/jobs/{running}/cancel", headers=manager).status_code, 403)
+            cancelled = self.client.post(f"/api/v1/jobs/{queued}/cancel", headers=supervisor)
+            self.assertEqual((cancelled.status_code, cancelled.json()["status"]), (200, "cancelled"))
+            self.assertEqual(self.client.post(f"/api/v1/jobs/{running}/cancel", headers=supervisor).status_code, 200)
+            outcome = self.wait_job(running, supervisor)
+            self.assertEqual((outcome["status"], outcome["done"], outcome["failed"]), ("cancelled", 1, 0))
+            self.assertEqual(mocked.call_count, 2)
+
+        db = self.app.state.db
+        self.assertEqual(db.results.count_documents({"job_id": running, "analysis_status": "completed"}), 1)
+        self.assertEqual(db.results.count_documents({"job_id": queued}), 0)
+        for payload in (first, second):
+            survey = db.surveys.find_one({"_id": payload["survey_id"]})
+            self.assertNotIn("running_job", survey)
+            self.assertEqual(len(survey["images"]), len(payload["image_ids"]))
+        retry = self.client.post(route, headers=supervisor, json=second)
+        self.assertEqual(retry.status_code, 202, retry.text)
+        self.assertEqual(self.wait_job(retry.json()["_id"], supervisor)["status"], "completed")
+
+    def test_cancel_combined_job_stops_both_modules(self):
+        supervisor = self.login("supervisor")
+        survey = self.new_survey(supervisor)
+        image_ids = {}
+        for view, color in (("top", "green"), ("close", "orange")):
+            uploaded = self.client.post(f"/api/v1/surveys/{survey['_id']}/images", headers=supervisor,
+                                        data={"view": view}, files={"image": (view+".png", self.photo(color), "image/png")})
+            self.assertEqual(uploaded.status_code, 201, uploaded.text)
+            image_ids[view] = uploaded.json()["_id"]
+        tree_started, fruit_started = Event(), Event()
+
+        def wait_tree(*args, telemetry, **options):
+            tree_started.set()
+            telemetry.stop.wait(10)
+            telemetry.check_stop()
+            raise AssertionError("Expected tree analysis to be cancelled")
+
+        def wait_fruit(*args, stop, **options):
+            fruit_started.set()
+            stop.wait(10)
+            return {"error_kind": "cancelled", "error": "Analysis cancelled"}
+
+        with patch.object(self.app.state.tree, "analyze", side_effect=wait_tree), patch.object(self.engine, "analyze", side_effect=wait_fruit):
+            queued = self.client.post("/api/v1/analysis/both", headers=supervisor, json={
+                "tree": {"survey_id": survey["_id"], "image_ids": [image_ids["top"]]},
+                "fruit": {"survey_id": survey["_id"], "image_ids": [image_ids["close"]]},
+            })
+            self.assertEqual(queued.status_code, 202, queued.text)
+            ident = queued.json()["_id"]
+            self.assertTrue(tree_started.wait(6) and fruit_started.wait(6))
+            self.assertEqual(self.client.post(f"/api/v1/jobs/{ident}/cancel", headers=supervisor).status_code, 200)
+            final = self.wait_job(ident, supervisor)
+            self.assertEqual([final[key] for key in ("status", "tree_status", "fruit_status")], ["cancelled"] * 3)
+            self.assertEqual((final["done"], final["failed"]), (0, 0))
+
+        self.assertEqual(self.app.state.db.results.count_documents({"job_id": ident}), 0)
 
     def test_auth_rotation_and_role_scoping(self):
         self.assertEqual(self.client.get("/api/v1/areas").status_code, 401)
