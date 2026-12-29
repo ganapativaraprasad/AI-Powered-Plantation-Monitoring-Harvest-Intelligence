@@ -10,11 +10,13 @@ from google import genai
 from google.genai import errors, types
 from PIL import Image
 
+from backend.fruit_engine.rate_limiter import LocalLimit
 from backend.tree_count.gemini import GeminiFailure
 from backend.tree_count.batch import ScanCheckpoints, TreeBatch
 from backend.tree_count.pipeline import ImageScan, encode_image
 from backend.tree_count.telemetry import TreeTelemetry
 from backend.tree_count.tree_counting import PROMPT_VERSIONS, TreeCounter
+from backend.tree_count.v5 import Verifications
 
 
 def response(**data):
@@ -22,9 +24,9 @@ def response(**data):
                            text=json.dumps(data))
 
 
-def fixture_analyzer():
+def fixture_analyzer(**options):
     with patch("backend.tree_count.gemini.genai.Client"):
-        return TreeCounter(api_key="fixture", prompt_version="v5")
+        return TreeCounter(api_key="fixture", prompt_version="v5", **options)
 
 
 def crown(box, center, *, doubtful=False, palm=True):
@@ -219,6 +221,62 @@ class V5Tests(unittest.TestCase):
         self.assertEqual(analyzer.analyze(b"fixture").trees, [])
         generate.assert_called_once()
 
+    def test_preferred_verifier_runs_once_and_primary_handles_remaining_checks(self):
+        analyzer = fixture_analyzer(preferred_verifier="gemini-4-hydrogen")
+        self.addCleanup(analyzer.close)
+        generate = analyzer.client.models.generate_content
+        generate.side_effect = [response(decisions=[{"id": 1, "species": "coconut"}])] * 2
+        for _ in range(2):
+            analyzer._generate(b"fixture", "verify crown 1", Verifications, stage="ambiguous species verification")
+
+        self.assertEqual([request.kwargs["model"] for request in generate.call_args_list],
+                         ["gemini-4-hydrogen", analyzer.model])
+        config = generate.call_args_list[0].kwargs["config"]
+        self.assertEqual(config.thinking_config.thinking_level, types.ThinkingLevel.LOW)
+        self.assertEqual(config.http_options.timeout, 30_000)
+
+    def test_preferred_verifier_quota_falls_back_without_discarding_crowns(self):
+        analyzer = fixture_analyzer(preferred_verifier="gemini-4-hydrogen")
+        self.addCleanup(analyzer.close)
+        generate = analyzer.client.models.generate_content
+        generate.side_effect = [
+            response(crowns=[crown([0, 0, 500, 500], [200, 200])]),
+            response(labels=[label(1, "other_palm", True)]),
+            errors.ClientError(429, {"error": {"details": [
+                {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "20s"},
+            ]}}),
+            response(decisions=[{"id": 1, "species": "coconut"}]),
+        ]
+        analyzer.telemetry = TreeTelemetry(lambda _: None)
+
+        with patch("backend.tree_count.gemini.sleep") as backoff:
+            result = analyzer.analyze(b"fixture")
+
+        self.assertEqual([tree.species for tree in result.trees], ["coconut"])
+        self.assertEqual([request["model"] for request in analyzer.telemetry.requests],
+                         [analyzer.model, analyzer.model, "gemini-4-hydrogen", analyzer.model])
+        backoff.assert_not_called()
+
+    def test_shared_request_limiter_waits_before_sending_crown_request(self):
+        limits = (12, 250_000, 500)
+        with patch("backend.tree_count.gemini.genai.Client"), patch("backend.fruit_engine.rate_limiter.RateLimiter") as limiter:
+            limiter.return_value.acquire.side_effect = [LocalLimit("Busy", "busy"), None]
+            analyzer = TreeCounter(api_key="fixture", prompt_version="v5", request_limiter=limiter.return_value,
+                                   request_limits={"gemini-3.5-flash-lite": limits})
+        self.addCleanup(analyzer.close)
+        generate = analyzer.client.models.generate_content
+        generate.return_value = response(crowns=[])
+        stages = []
+        analyzer.telemetry = TreeTelemetry(stages.append)
+
+        analyzer.analyze(b"fixture")
+
+        waits = limiter.return_value.acquire.call_args_list
+        self.assertEqual(waits, [call(analyzer.model, 0, limits, analyzer._stop, max_wait=0),
+                                 call(analyzer.model, 0, limits, analyzer._stop)])
+        self.assertEqual(stages, ["crown detection", "waiting for Gemini rate limit", "crown detection"])
+        generate.assert_called_once()
+
     def test_retry_after_and_sanitize_provider_errors(self):
         analyzer = fixture_analyzer()
         generate = analyzer.client.models.generate_content
@@ -238,7 +296,7 @@ class V5Tests(unittest.TestCase):
         self.assertNotIn("private response", str(failure.exception))
         self.assertNotIn("private response", "\n".join(logs.output))
 
-    def test_service_overload_retries_longer_without_retrying_quota(self):
+    def test_service_overload_retries_with_longer_backoff(self):
         analyzer = fixture_analyzer()
         generate = analyzer.client.models.generate_content
         generate.side_effect = [errors.ServerError(503, {"message": "busy"}) for _ in range(3)] + [response(crowns=[])]
@@ -246,6 +304,50 @@ class V5Tests(unittest.TestCase):
             self.assertEqual(analyzer.analyze(b"fixture").trees, [])
         self.assertEqual(backoff.call_args_list, [call(10), call(20), call(40)])
         self.assertEqual(generate.call_count, 4)
+
+    def test_temporary_limit_retries_classification_without_redetecting_crowns(self):
+        analyzer = fixture_analyzer()
+        generate = analyzer.client.models.generate_content
+        throttle = errors.ClientError(429, {"error": {"details": [
+            {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "12.5s"},
+        ]}}, response=httpx2.Response(429, headers={"Retry-After": "10"}))
+        generate.side_effect = [response(crowns=[crown([0, 0, 500, 500], [200, 200])]),
+                                throttle, throttle, response(labels=[label(1, "coconut")])]
+        stages = []
+        analyzer.telemetry = TreeTelemetry(stages.append)
+
+        with patch("backend.tree_count.gemini.sleep") as backoff:
+            result = analyzer.analyze(b"fixture")
+
+        self.assertEqual([tree.species for tree in result.trees], ["coconut"])
+        self.assertEqual(backoff.call_args_list, [call(12.5), call(25)])
+        operations = [list(request.kwargs["config"].response_json_schema["properties"])
+                      for request in generate.call_args_list]
+        self.assertEqual(operations, [["crowns"], ["labels"], ["labels"], ["labels"]])
+        self.assertEqual(stages, ["crown detection", "species classification", "waiting for Gemini rate limit",
+                                  "species classification", "waiting for Gemini rate limit", "species classification"])
+        self.assertEqual(analyzer.telemetry.snapshot()["retry_count"], 2)
+
+    def test_exhausted_quota_or_long_retry_hint_does_not_block_worker(self):
+        for quota_id, value, delay in (("RequestsPerDayPerProject", "100", "15s"),
+                                       ("RequestsPerMinutePerProject", "0", "15s"),
+                                       ("RequestsPerMinutePerProject", "15", "120s")):
+            with self.subTest(quota_id=quota_id, value=value, delay=delay):
+                analyzer = fixture_analyzer()
+                generate = analyzer.client.models.generate_content
+                generate.side_effect = errors.ClientError(429, {"error": {"details": [
+                    {"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                     "violations": [{"quotaId": quota_id, "quotaValue": value}]},
+                    {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay},
+                ]}})
+
+                with patch("backend.tree_count.gemini.sleep") as backoff:
+                    with self.assertRaisesRegex(GeminiFailure, "quota") as failure:
+                        analyzer.analyze(b"fixture")
+
+                self.assertTrue(failure.exception.stop_batch)
+                generate.assert_called_once()
+                backoff.assert_not_called()
 
     def test_interactive_overload_switches_models_and_preserves_stages(self):
         image = io.BytesIO()

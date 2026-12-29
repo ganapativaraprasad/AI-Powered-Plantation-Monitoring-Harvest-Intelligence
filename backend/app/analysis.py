@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
 from io import BytesIO
+from threading import Event
 from time import perf_counter
 from typing import Literal
 from uuid import uuid4
@@ -11,10 +12,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from gridfs.errors import NoFile
 from pydantic import BaseModel, Field
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from backend.tree_count.gemini import GeminiFailure
-from backend.tree_count.telemetry import TreeTelemetry
+from backend.tree_count.telemetry import AnalysisStopped, TreeTelemetry
 
 from .auth import role, user_required
 from .database import now
@@ -66,26 +68,22 @@ def unlock_survey(db, job):
                           {"$unset": {"running_job": ""}, "$inc": {"revision": 1}, "$set": {"updated_at": now()}})
 
 
-class JobCancelled(Exception):
-    pass
-
-
-def check_cancelled(db, job_id):
-    if db.jobs.find_one({"_id": job_id, "cancel_requested": True}, {"_id": 1}):
-        raise JobCancelled()
+def start_job(db, job, **fields):
+    return bool(db.jobs.update_one({"_id": job["_id"], "active": True, "status": "queued"},
+                                   {"$set": {"status": "running", "started_at": now(), **fields}}).modified_count)
 
 
 def finish_job(db, job, status, **fields):
-    # Resolve a cancellation that arrived just before the worker finished.
     try:
         unlock_survey(db, job)
     finally:
-        db.jobs.update_one({"_id": job["_id"]}, [{"$set": {
-            **fields,
-            "status": {"$cond": [{"$eq": ["$cancel_requested", True]}, "cancelled", status]},
-            "active": False,
-            "finished_at": now(),
-        }}])
+        query = {"_id": job["_id"], "active": True}
+        values = {**fields, "active": False, "finished_at": now()}
+        updated = db.jobs.update_one({**query, "cancel_requested": {"$ne": True}}, {"$set": {**values, "status": status}})
+        if not updated.matched_count:
+            if "tree_stage" in values:
+                values["tree_stage"] = "cancelled"
+            db.jobs.update_one({**query, "cancel_requested": True}, {"$set": {**values, "status": "cancelled"}})
 
 
 def tree_provider(app, name=None):
@@ -101,16 +99,17 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
     db = app.state.db
     job_id, survey_id = job["_id"], job["survey_id"]
     started = now()
-    if not combined and not db.jobs.update_one({"_id": job_id, "active": True, "status": "queued"},
-                              {"$set": {"status": "running", "started_at": started}}).modified_count:
+    if not combined and not start_job(db, job):
         return
+    stop = app.state.analysis_stops[job_id]
 
     def stage(label):
-        check_cancelled(db, job_id)
+        if stop.is_set():
+            raise AnalysisStopped
         fraction = {
             "image preprocessing": .10, "local palm detection": .20, "image analysis": .20,
             "crown detection": .20, "species classification": .50,
-            "ambiguous species verification": .80, "preparing results": .95,
+            "ambiguous species verification": .80, "preparing results": .95, "waiting for Gemini rate limit": .10,
         }[label]
         if telemetry.region and label in {"crown detection", "species classification", "ambiguous species verification"}:
             index, total, recovery = telemetry.region
@@ -121,7 +120,8 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
         })
 
     def retry(delay, attempt, attempts):
-        check_cancelled(db, job_id)
+        if stop.is_set():
+            raise AnalysisStopped
         db.jobs.update_one({"_id": job_id}, {"$set": {
             "tree_retry": {"delay": delay, "attempt": attempt, "attempts": attempts},
         }})
@@ -145,11 +145,12 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
         options = data.tree_options() if isinstance(provider, GeminiTreeProvider) else {}
         with provider.batch(**options) as batch:
             for (original,) in specs:
-                check_cancelled(db, job_id)
+                if stop.is_set():
+                    break
                 image = stored_image(survey, original["_id"])
                 if image["view"] != "top" or image["grid_id"] != original["grid_id"]:
                     raise ValueError("Tree job image changed after submission.")
-                telemetry = TreeTelemetry(stage, retry, lambda: check_cancelled(db, job_id))
+                telemetry = TreeTelemetry(stage, retry, stop=stop)
                 result = {"_id": f"{job_id}-{image['_id']}", "survey_id": survey_id, "job_id": job_id, **context(job),
                           "kind": "tree", "tree_provider": provider.name, "image_ids": [image["_id"]],
                           "created_at": now(), "analysis_config": options}
@@ -162,7 +163,7 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
                         with app.state.bucket.open_download_stream(ObjectId(image["grid_id"])) as file:
                             content = file.read()
                     tree = batch.analyze(survey_id, image, content, actor_id=actor_id, telemetry=telemetry)
-                    check_cancelled(db, job_id)
+                    telemetry.check_stop()
                     if tree.survey_id != survey_id or tree.image_id != image["_id"]:
                         raise ValueError("Tree provider returned a mismatched survey or image ID.")
                     if tree.annotation_jpeg is not None:
@@ -179,14 +180,18 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
                         error = result["record"]["overview_review"]["error"]
                         batch_error = GeminiFailure(error, stop_batch=True)
                     result["source"] = "mock" if tree.is_mock else "provider"
-                except JobCancelled:
-                    raise
+                except AnalysisStopped:
+                    break
                 except (GeminiFailure, LocalTreeFailure) as failure:
                     error = str(failure)
                     if failure.stop_batch:
                         batch_error = failure
                 except Exception:
                     error = "This image could not be processed. Check the inputs and retry."
+                if stop.is_set():
+                    if has_annotation:
+                        app.state.bucket.delete(result["_id"])
+                    break
                 provisional = bool(result.get("record", {}).get("overview_review"))
                 if error and has_annotation and not provisional:
                     app.state.bucket.delete(result["_id"])
@@ -209,14 +214,11 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
                     "$inc": {"done": 1, "failed": int(bool(error) and not provisional)},
                     "$set": {"tree_stage": result["analysis_status"], "tree_fraction": 0, "tree_retry": None},
                 })
-        status = "partial" if partial or 0 < failed < len(specs) else "failed" if failed else "completed"
-    except JobCancelled:
-        status = "cancelled"
+        status = "cancelled" if stop.is_set() else "partial" if partial or 0 < failed < len(specs) else "failed" if failed else "completed"
     finally:
         if not combined:
-            finished = now()
-            finish_job(db, job, status, tree_retry=None, performance={
-                "total_seconds": round((finished - job["created_at"]).total_seconds(), 6),
+            finish_job(db, job, status, tree_stage=status, tree_retry=None, performance={
+                "total_seconds": round((now() - job["created_at"]).total_seconds(), 6),
                 "queue_seconds": round((started - job["created_at"]).total_seconds(), 6),
                 "worker_seconds": round(perf_counter() - worker_started, 6),
             })
@@ -227,11 +229,12 @@ def run_job(app, job, specs, data, actor_id, combined=False):
     if job["kind"] == "tree":
         return run_tree_job(app, job, specs, data, actor_id, combined)
     db = app.state.db
-    claim = {"_id": job["_id"], "active": True, "status": "running" if combined else "queued"}
-    if not db.jobs.update_one(claim, {"$set": {
-        "status": "running", "fruit_started_at": now(), "fruit_stage": "Preparing fruit images",
-    }}).matched_count:
-        return "cancelled"
+    progress_fields = {"fruit_started_at": now(), "fruit_stage": "Preparing fruit images"}
+    if combined:
+        db.jobs.update_one({"_id": job["_id"]}, {"$set": progress_fields})
+    elif not start_job(db, job, **progress_fields):
+        return
+    stop = app.state.analysis_stops[job["_id"]]
     failed = 0
     blocked = None
     try:
@@ -243,7 +246,8 @@ def run_job(app, job, specs, data, actor_id, combined=False):
         if survey.get("running_job") != job["_id"]:
             raise PermissionError("Analysis job no longer owns the survey.")
         def analyze_group(group, blocked):
-            check_cancelled(db, job["_id"])
+            if stop.is_set():
+                return 0, None
             image_ids = [item["_id"] for item in group]
             result = {"_id": uuid4().hex, "survey_id": job["survey_id"], "job_id": job["_id"], **context(job),
                       "kind": job["kind"], "image_ids": image_ids, "created_at": now()}
@@ -257,14 +261,15 @@ def run_job(app, job, specs, data, actor_id, combined=False):
                 images = [app.state.engine.validate(body, item["name"]) for item, body in zip(group, content)]
                 captured = group[0].get("captured_on")
                 def progress(stage, model=None):
-                    check_cancelled(db, job["_id"])
+                    if stop.is_set():
+                        raise AnalysisStopped
                     update = {"fruit_stage": stage}
                     if model:
                         update["fruit_model"] = model
                     db.jobs.update_one({"_id": job["_id"], "active": True}, {"$set": update})
 
                 result["record"] = app.state.engine.analyze(images, data, date.fromisoformat(captured) if captured else None,
-                                                           progress=progress)
+                                                           progress=progress, stop=stop)
                 result["source"] = "gemini"
                 error = result["record"].get("error")
                 error_kind = result["record"].get("error_kind")
@@ -276,7 +281,8 @@ def run_job(app, job, specs, data, actor_id, combined=False):
                     blocked = blocked or (exc.kind, str(exc))
             except Exception:
                 error = "This image could not be processed. Check the inputs and retry."
-            check_cancelled(db, job["_id"])
+            if stop.is_set():
+                return 0, None
             result.update(analysis_status="failed" if error else "completed", error=error)
             db.results.insert_one(result)
             db.jobs.update_one({"_id": job["_id"]}, {"$inc": {"done": 1, "failed": int(bool(error))}})
@@ -287,15 +293,14 @@ def run_job(app, job, specs, data, actor_id, combined=False):
         width = 1 if combined or data.profile == "Deep Analysis" else 2
         with ThreadPoolExecutor(max_workers=width) as pool:
             for start in range(0, len(specs), width):
-                check_cancelled(db, job["_id"])
+                if stop.is_set():
+                    break
                 tasks = [pool.submit(analyze_group, group, blocked) for group in specs[start:start + width]]
                 for future in as_completed(tasks):
                     count, failure = future.result()
                     failed += count
                     blocked = blocked or failure
-        status = "partial" if 0 < failed < len(specs) else "failed" if failed else "completed"
-    except JobCancelled:
-        status = "cancelled"
+        status = "cancelled" if stop.is_set() else "partial" if 0 < failed < len(specs) else "failed" if failed else "completed"
     except Exception:
         status = "interrupted"
     finally:
@@ -306,8 +311,7 @@ def run_job(app, job, specs, data, actor_id, combined=False):
 
 def run_combined_job(app, job, tree_specs, fruit_specs, tree_config, fruit_config, actor_id):
     db = app.state.db
-    if not db.jobs.update_one({"_id": job["_id"], "status": "queued", "active": True},
-                              {"$set": {"status": "running", "phase": "both", "started_at": now()}}).modified_count:
+    if not start_job(db, job, phase="both"):
         return
     status = "interrupted"
     try:
@@ -386,18 +390,27 @@ def plan_run(app, survey, data, kind):
     return specs, data
 
 
+def execute_job(worker, app, job, args, actor_id):
+    try:
+        worker(app, job, *args, actor_id)
+    finally:
+        app.state.analysis_stops.pop(job["_id"], None)
+
+
 def queue_job(app, survey, kind, groups, worker, args, actor_id, *, tree_provider_name=None):
     db = app.state.db
     job = {"_id": uuid4().hex, "survey_id": survey["_id"], "kind": kind, **context(survey),
            "image_ids": [image["_id"] for group in groups for image in group], "status": "queued",
-           "active": True, "total": len(groups), "done": 0, "failed": 0, "created_at": now()}
+           "active": True, "requested_by": actor_id, "total": len(groups), "done": 0, "failed": 0, "created_at": now()}
     if tree_provider_name:
         job["tree_provider"] = tree_provider_name
     revise(db, survey, lambda row: row.update(running_job=job["_id"]))
+    app.state.analysis_stops[job["_id"]] = Event()
     try:
         db.jobs.insert_one(job)
-        app.state.executor.submit(worker, app, job, *args, actor_id)
+        app.state.executor.submit(execute_job, worker, app, job, args, actor_id)
     except (DuplicateKeyError, RuntimeError):
+        app.state.analysis_stops.pop(job["_id"], None)
         db.jobs.update_one({"_id": job["_id"]}, {"$set": {"active": False, "status": "interrupted"}})
         db.surveys.update_one({"_id": survey["_id"], "running_job": job["_id"]},
                               {"$unset": {"running_job": ""}, "$inc": {"revision": 1}})
@@ -514,17 +527,26 @@ def job_status(ident: str, request: Request, user=Depends(user_required)):
 
 @router.post("/jobs/{ident}/cancel", status_code=204)
 def cancel_job(ident: str, request: Request, user=Depends(user_required)):
-    db = request.app.state.db
+    staff(user, "supervisor", "farmer")
+    app = request.app
+    db = app.state.db
     job = job_status(ident, request, user)
     capture_allowed(get_survey(db, job["survey_id"], user), user)
+    if job.get("requested_by") not in (None, user["_id"]):
+        raise HTTPException(403, "Only the person who started the analysis can cancel it.")
     active = {"_id": ident, "active": True}
-    if db.jobs.update_one({**active, "status": "queued"}, {"$set": {
-        "status": "cancelled", "active": False, "finished_at": now(),
-    }}).modified_count:
-        unlock_survey(db, job)
-    else:
-        db.jobs.update_one(active, {"$set": {"cancel_requested": True}})
-
+    queued = db.jobs.find_one_and_update({**active, "status": "queued"}, {
+        "$set": {"active": False, "status": "cancelled", "cancel_requested": True, "finished_at": now()},
+    }, return_document=ReturnDocument.AFTER)
+    if queued:
+        unlock_survey(db, queued)
+        return
+    running = db.jobs.find_one_and_update({**active, "status": "running"}, {
+        "$set": {"cancel_requested": True},
+    }, return_document=ReturnDocument.AFTER)
+    if running:
+        if (stop := app.state.analysis_stops.get(ident)) is not None:
+            stop.set()
 
 
 def result_for(request, ident, kind, user):

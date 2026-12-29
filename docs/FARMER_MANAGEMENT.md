@@ -7,16 +7,18 @@ The Supervisor opens **Farmers → Create Farmer**, registers farm details and s
 | Capability | Farmer | Supervisor | Manager |
 | --- | --- | --- | --- |
 | Farmer directory | Own profile only | View and create within organization | View within organization |
-| Farmer 360° | Own Profile Details, Farms and Harvests | All organization profiles | All organization profiles |
-| Farm 360° | Own farms | View and register organization farms | View organization farms |
+| Farmer 360° | View and edit own contact details | View scoped profiles and edit visible registrations they created | View organization profiles |
+| Farm 360° | View own farms | Register farms and edit assigned farm and section details | View organization farms |
 | Account activation | Choose own password using invitation | Registering Supervisor issues link | — |
-| Survey and image capture | Create own surveys, add images and run supported analysis | Create farm surveys and work on their assigned Supervisor surveys | Inspect evidence |
+| Survey and image capture | Create and edit own drafts, correct unanalysed image details, and run supported analysis | Edit assigned staff-authored drafts and correct unanalysed image details | Inspect evidence |
 | Evidence handoff | Submit observations and images for verification | Verify submitted evidence, return it to the farmer, or send a verified proposal to the Manager | Review submitted proposals |
-| Harvest approval and progress | View plans and status | View plans and status | Responsible Manager approves, rejects, requests rechecks and records work progress |
+| Harvest approval and progress | View plans and status | View plans and status | Responsible Manager decides requests, reschedules pending approved harvests and records progress |
 | Harvest history | View own records | View organization records | View and enter or correct historical records |
 | Model performance | — | View existing reports | View reports and record independent labels |
 
 The Farm 360° page has Farm Details, Sections, Surveys, Images, AI Analysis and Harvests. The Farmer shell adds Overview, My Farms, My Surveys, My Harvests, Notifications and My Profile. Existing survey and Manager screens show farm context and use existing decision and job routes.
+
+Farmers and staff can open **My Profile** to edit their details or change their password. Farmer contact edits leave the account sign-in identifier in place. **Edit Survey** is available in draft and recheck states when no analysis job is active. The section and analysis module can be edited before images are uploaded. Analyzed images and completed harvest plans remain available as historical records.
 
 ## Survey Areas
 

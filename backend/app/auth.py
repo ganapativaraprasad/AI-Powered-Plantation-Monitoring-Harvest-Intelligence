@@ -2,6 +2,7 @@ from datetime import timedelta
 from hashlib import sha256
 from re import fullmatch
 from secrets import compare_digest, token_urlsafe
+from typing import Literal
 from uuid import uuid4
 
 import jwt
@@ -9,12 +10,13 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from .database import now
-from .ownership import farmer_record, staff
+from .ownership import edit_history, farmer_record, record_version, staff
 
 DEMO_FARMER_USERNAMES = ("farmer", "farmer2", "farmer3")
 
@@ -31,7 +33,15 @@ class Login(BaseModel):
 
 
 def public(user):
-    return {key: user[key] for key in ("_id", "email", "name", "role", "language") if key in user}
+    keys = ("_id", "email", "name", "role", "language")
+    if user["role"] in ("supervisor", "manager", "admin"):
+        keys += ("staff_code", "job_title", "work_phone", "base_district", "start_date")
+    result = {key: user[key] for key in keys if key in user}
+    if user["role"] != "farmer":
+        if "work_phone" not in result and user.get("mobile"):
+            result["work_phone"] = user["mobile"]
+        result.update(profile_version=user.get("profile_version", 0), profile_history=edit_history(user, "edit_profile"))
+    return result
 
 
 def account_access(db, user):
@@ -53,6 +63,12 @@ def session_user(db, user, session):
     if access is None or access.get("access_version") != session.get("access_version"):
         raise failure()
     return with_farmer_profile(user, access)
+
+
+def validate_work_phone(value):
+    if value and (not fullmatch(r"\+?[0-9 ()-]+", value) or not 10 <= sum(ch.isdigit() for ch in value) <= 15):
+        raise ValueError("Enter a valid work phone number.")
+    return value
 
 
 def failure():
@@ -175,6 +191,41 @@ def me(user=Depends(user_required)):
     return public(user)
 
 
+class AccountDetails(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    expected_version: int = Field(ge=0)
+    name: str = Field(min_length=1, max_length=150)
+    work_phone: str = Field("", max_length=24)
+    base_district: str = Field("", max_length=100)
+    language: Literal["en", "te"]
+
+    @field_validator("work_phone")
+    @classmethod
+    def phone_format(cls, value):
+        return validate_work_phone(value)
+
+
+@router.patch("/me/profile")
+def update_profile(data: AccountDetails, request: Request, user=Depends(user_required)):
+    origin_check(request)
+    staff(user, "supervisor", "manager", "admin")
+    version = record_version(user, "profile_version", data.expected_version)
+    changes = {key: value for key, value in data.model_dump(exclude={"expected_version"}).items()
+               if value != user.get(key, "")}
+    if not changes:
+        return public(user)
+    updated = request.app.state.db.users.find_one_and_update(
+        {"_id": user["_id"], "active": True, "role": user["role"], "profile_version": version},
+        {"$set": changes, "$inc": {"profile_version": 1}, "$push": {"history": {
+            "action": "edit_profile", "at": now(), "user_id": user["_id"], "user_name": data.name,
+            "fields": sorted(changes),
+        }}}, return_document=ReturnDocument.AFTER,
+    )
+    if not updated:
+        raise HTTPException(409, "This record changed. Refresh it before saving again.")
+    return public(updated)
+
+
 class PasswordChange(BaseModel):
     current_password: str = Field(min_length=1, max_length=256)
     new_password: str = Field(min_length=5, max_length=256)
@@ -215,9 +266,9 @@ def invite_farmer(ident: str, request: Request, response: Response, user=Depends
     email = row["email"] or ident.lower() + "@farmer.invalid"
     try:
         db.users.update_one({"_id": ident, "active": False}, {
-            "$setOnInsert": {"name": row["name"], "email": email, "role": "farmer", "active": False,
-                             "organization_id": row["organization_id"], "language": row["language"]},
-            "$set": {"invitation_hash": digest(secret), "invitation_expires": expires,
+            "$setOnInsert": {"role": "farmer", "active": False, "organization_id": row["organization_id"]},
+            "$set": {"name": row["name"], "email": email, "language": row["language"],
+                     "invitation_hash": digest(secret), "invitation_expires": expires,
                      "invitation_access_version": row.get("access_version")},
         }, upsert=True)
     except DuplicateKeyError:

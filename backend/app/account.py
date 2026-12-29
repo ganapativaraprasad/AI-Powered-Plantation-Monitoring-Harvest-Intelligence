@@ -24,7 +24,7 @@ def profile(request: Request, user=Depends(user_required)):
     details = {
         "organization_id": organization(user),
         "created_at": user.get("created_at"),
-        "mobile": user.get("mobile"),
+        "work_phone": user.get("work_phone", user.get("mobile")),
         "job_title": user.get("job_title"),
         "preferences": Preferences(**user.get("preferences", {})),
         "photo_updated_at": (db.account_photos.find_one({"_id": ident}, {"updated_at": 1}) or {}).get("updated_at"),

@@ -1,17 +1,17 @@
 import { t, isTelugu } from './language'
 import { useConfirm } from './popups'
-import { Pager, useLocalPage } from './farmers/tables'
+import { Pager, useLocalPage, type Page, type Section } from './farmers/tables'
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { isAxiosError } from 'axios'
 import { Link, Navigate, NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, CalendarDays, Camera, Check, CircleAlert, ClipboardCheck, CloudUpload, MapPin, ShoppingBasket, Sprout, TriangleAlert, X } from 'lucide-react'
 import { api, errorMessage, readTimeout, type User } from './api'
-import { Badge, Empty, Header, MetricCards, Panel, Pending, RecordDialog, RecordTableRow, Thumb, isEditable, label, prettyDate, useData } from './shared'
-import { treeProviderNames, type Area, type Candidate, type FruitRecord, type ImageRecord, type Job, type Result, type SurveyDetail, type TreeProvider } from './types'
+import { Badge, EditDialog, Empty, Header, MetricCards, Panel, Pending, RecordDialog, RecordTableRow, Thumb, isEditable, label, prettyDate, today, useData } from './shared'
+import { treeProviderNames, type Area, type Candidate, type FruitRecord, type ImageRecord, type Job, type Result, type Survey, type SurveyDetail, type TreeProvider } from './types'
 import { SectionMap } from './Dashboard'
 import { AnalysisReportPanel, ReportSubmissionPanel, reportPath, reportTitles, SavedHarvestReport } from './AnalysisReports'
 
-type ModelCatalog = {default: string | null; configured_default?: string; models: {id:string; name:string; available?: boolean | null}[]}
+type ModelCatalog = {default: string | null; configured_default?: string; preferred_verification_model?:string|null; models: {id:string; name:string; available?: boolean | null}[]}
 type Config = {profile?: string; thinking?: string; model: string; mode: string; customization: string; verify: boolean; verification_model?: string; crop_mode: string; roi?: number[]; isolate_roi?: boolean; harvest_context?: Record<string,unknown>}
 const initialConfig: Config = {model:'',profile:'Standard',thinking:'low',mode:'batch',customization:'Research-Enhanced Gemini',verify:false,crop_mode:'Off'}
 type TreeConfig = {model:string; scan_mode:'regional'|'overview'; palms_only:boolean; verify:boolean; verification_model:string}
@@ -404,6 +404,36 @@ function Findings({detail, canRun=false, reportControls}: {
     <div key={survey._id+'-report-'+view} className="result-report-actions">{reportControls?.(view)}</div>
   </div>
 }
+function SurveyDetailsEditor({survey,close,saved}:{survey:Survey;close:()=>void;saved:(date:string)=>void}) {
+  const [original]=useState(survey)
+  const setupEditable=!original.images.length
+  const sections=useData<Page<Section>>(setupEditable&&original.farm_id?'/farms/'+original.farm_id+'/sections?limit=100':'')
+  const choices=sections.data?.items.filter(section=>section.status==='active')||[]
+  return <EditDialog title="Edit Survey" onClose={close} onSave={async fields=>{
+    const {data}=await api.patch<Survey>('/surveys/'+original._id,{
+      expected_revision:original.revision,survey_date:fields.get('survey_date'),notes:fields.get('notes'),
+      ...(fields.has('section_id')?{section_id:fields.get('section_id')||null}:{}),
+      ...(fields.has('analysis_mode')?{analysis_mode:fields.get('analysis_mode')||null}:{}),
+    })
+    saved(data.survey_date)
+  }}>
+    <div className="filter-grid">
+      <label>{t('Survey Date')}<input type="date" name="survey_date" required defaultValue={original.survey_date}/></label>
+      {setupEditable&&<label>{t('Analysis module')}<select name="analysis_mode" defaultValue={original.analysis_mode||''}>
+        <option value="">{t('All supported modules')}</option><option value="tree">{t('Tree counting')}</option>
+        <option value="fruit">{t('Fruit health')}</option><option value="both">{t('Tree counting and fruit health')}</option>
+      </select></label>}
+      {setupEditable&&sections.data&&<label>{t('Section')}<select name="section_id" defaultValue={original.section_id||''}>
+        <option value="">{t('Entire farm')}</option>
+        {original.section_id&&!choices.some(section=>section._id===original.section_id)&&<option value={original.section_id}>{original.section}</option>}
+        {choices.map(section=><option value={section._id} key={section._id}>{section.name}</option>)}
+      </select></label>}
+    </div>
+    {setupEditable&&sections.error&&<Pending error={sections.error} retry={sections.reload}/>}
+    <label>{t('Field observations')}<textarea name="notes" maxLength={3000} defaultValue={original.notes||''}/></label>
+  </EditDialog>
+}
+
 function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:()=>void;farmer?:boolean}) {
   const s=detail.survey
   const confirm=useConfirm()
@@ -421,6 +451,7 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
   const [checkingTree,setCheckingTree]=useState(false)
   const treeCatalog=verifiedTreeModels||treeModels
   const treeChoices=treeCatalog?.models||[]
+  const preferredTreeVerifier=treeChoices.find(model=>model.id===treeCatalog?.preferred_verification_model&&model.available!==false)
   const topPage=useLocalPage(s.images.filter(i=>i.view==='top'),s._id)
   const closePage=useLocalPage(s.images.filter(i=>i.view==='close'),s._id)
   const [selected,setSelected]=useState<string[]>([])
@@ -435,26 +466,40 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
   const catalog=verifiedModels||models
   const choices=catalog?.models||[]
   const [drag,setDrag]=useState('')
+  const [parameters,setParameters]=useSearchParams()
+  const [editingImage,setEditingImage]=useState<{image:ImageRecord;revision:number}>()
+  const uploadController=useRef<AbortController|null>(null)
+  const [uploading,setUploading]=useState(false)
+  useEffect(()=>()=>uploadController.current?.abort(),[])
   const nav=useNavigate()
   const locked=!isEditable(s.state)||!!detail.job?.active
+  function closeSurveyEditor() {
+    const next=new URLSearchParams(parameters)
+    next.delete('edit');setParameters(next,{replace:true})
+  }
 
   const attempted = new Map<string, Result>()
   for (const row of detail.results) for (const key of row.image_ids) if(!attempted.has(key)) attempted.set(key,row)
   async function upload(files: FileList|null, view:'top'|'close') {
-    if(!files||locked||busy)return
+    if(!files?.length||locked||busy||uploadController.current)return
+    const controller=new AbortController()
+    uploadController.current=controller
+    setUploading(true)
     const names=[]
     const fileList=Array.from(files)
     setBusy(true);setProgress(0);setNotice('');setProblem('')
     for (const [index,file] of fileList.entries()) {
+      if(controller.signal.aborted)break
       try {
         const form=new FormData();form.append('image',file);form.append('view',view);if(date)form.append('captured_on',date)
-        await api.post('/surveys/'+s._id+'/images',form,{onUploadProgress:e=>setProgress((index+(e.progress??0))/fileList.length)})
-      }catch(err){names.push(file.name+' · '+errorMessage(err))}
+        await api.post('/surveys/'+s._id+'/images',form,{signal:controller.signal,onUploadProgress:e=>setProgress((index+(e.progress??0))/fileList.length)})
+      }catch(err){if(controller.signal.aborted)break;names.push(file.name+' · '+errorMessage(err))}
       setProgress((index+1)/fileList.length)
     }
-    setBusy(false)
+    uploadController.current=null
+    setUploading(false);setBusy(false);setProgress(0)
     if(names.length)setProblem(names.join(' / '))
-    else setNotice(t('Images uploaded.'))
+    setNotice(t(controller.signal.aborted?'Upload stopped. Saved images are still listed.':names.length?'':'Images uploaded.'))
     reload()
   }
   async function remove(item: ImageRecord) {
@@ -501,7 +546,8 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
     <div className="survey-upload">
     {locked&&<p className="callout">{detail.job?.active?t('Analysis is in progress.'):t('The survey is read-only in its current state.')} {detail.job?.active&&<Link to={'/surveys/'+s._id+'/progress'}>{t("View progress")}</Link>}</p>}
     {problem&&<p className="alert" role="alert">{problem}</p>}
-    {(busy||notice)&&<div className="callout" role="status">{notice||'Processing…'}{busy&&progress>0&&<> <strong>{Math.round(progress*100)}%</strong><progress aria-label={t("Upload progress")} max={1} value={progress}/></>}</div>}
+    {(busy||notice)&&<div className="callout" role="status">{notice||t('Processing…')}{uploading&&<> <strong>{Math.round(progress*100)}%</strong><progress aria-label={t("Upload progress")} max={1} value={progress}/></>}</div>}
+    {uploading&&<button type="button" className="button secondary" onClick={()=>uploadController.current?.abort()}>{t('Cancel upload')}</button>}
     <div className={treeEnabled&&fruitEnabled?'dashboard-grid':undefined}>{(['top','close'] as const).filter(view=>view==='top'?treeEnabled:fruitEnabled).map(view=>{
       const photos=s.images.filter(i=>i.view===view)
       const photoPage=view==='top'?topPage:closePage
@@ -513,7 +559,9 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
         </label>
         <div className="upload-list">{photoPage.items.map(item=><div className="upload-row" key={item._id}><Thumb survey={s._id} image={item}/><div><strong>{item.name}</strong><small>{prettyDate(item.captured_on)} · {Math.ceil(item.bytes/1024)} KB</small>
           <label className="check"><input type="checkbox" disabled={locked} checked={selected.includes(item._id)} onChange={e=>setSelected(v=>e.target.checked?[...v,item._id]:v.filter(x=>x!==item._id))}/> {t("Include in selection")}</label>
-          {['failed','partial'].includes(attempted.get(item._id)?.analysis_status||'')&&<button className="text-button" disabled={busy||locked||(view==='top'&&treeUnavailable)} onClick={()=>void start(view,item._id)}>{t("Retry analysis")}</button>}</div>
+          {['failed','partial'].includes(attempted.get(item._id)?.analysis_status||'')&&<button className="text-button" disabled={busy||locked||(view==='top'&&treeUnavailable)} onClick={()=>void start(view,item._id)}>{t("Retry analysis")}</button>}
+          {!locked&&!attempted.has(item._id)&&<button type="button" className="text-button" disabled={busy}
+            aria-label={t('Edit Image Details')+' · '+item.name} onClick={()=>setEditingImage({image:item,revision:s.revision})}>{t('Edit Image Details')}</button>}</div>
           <button className="icon-button" aria-label={t('Remove ')+item.name} disabled={locked||busy||attempted.has(item._id)} onClick={()=>void remove(item)}><X size={17}/></button></div>)}</div>
         {photoPage.pager.total>10&&<Pager {...photoPage.pager}/>}
         <button className="button" disabled={busy||locked||!photos.length||(view==='top'&&treeUnavailable)} onClick={()=>void start(view)}>{view==='top'?t('Run tree count'):t('Analyze fruit images')}</button>
@@ -524,7 +572,23 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
       <div><small>{t("Section")}</small><strong>{s.section}</strong></div>
       <label>{t("Image capture date")}<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
       <div><small>{t("Notes")}</small><span>{s.notes||'—'}</span></div>
-    </div></Panel>
+    </div>{!locked&&<button type="button" className="button secondary" disabled={busy} onClick={()=>{
+      const next=new URLSearchParams(parameters);next.set('edit','survey');setParameters(next,{replace:true})
+    }}>{t('Edit Survey')}</button>}</Panel>
+    {!locked&&parameters.get('edit')==='survey'&&<SurveyDetailsEditor survey={s} close={closeSurveyEditor} saved={savedDate=>{
+      setDate(current=>current===s.survey_date?savedDate:current);reload()
+    }}/>}
+    {editingImage&&<EditDialog key={editingImage.image._id} title={t('Edit Image Details')+' · '+editingImage.image.name}
+      onClose={()=>setEditingImage(undefined)} onSave={async fields=>{
+        await api.patch('/surveys/'+s._id+'/images/'+editingImage.image._id,{expected_revision:editingImage.revision,
+          view:fields.get('view'),captured_on:fields.get('captured_on')||null})
+        reload()
+      }}><div className="filter-grid">
+        <label>{t('Image Type')}<select name="view" defaultValue={editingImage.image.view}>
+          {treeEnabled&&<option value="top">{t('Top view')}</option>}{fruitEnabled&&<option value="close">{t('Close view')}</option>}
+        </select></label>
+        <label>{t('Image capture date')}<input type="date" name="captured_on" defaultValue={editingImage.image.captured_on||''}/></label>
+      </div></EditDialog>}
     <div className="actions upload-actions">
       {treeEnabled&&fruitEnabled&&<button className="button" disabled={busy||locked||treeUnavailable||!s.images.some(row=>row.view==='top')||!s.images.some(row=>row.view==='close')}
         onClick={()=>void start('both')}>{t('Analyze both modules')}</button>}
@@ -544,7 +608,7 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
             const {data}=await api.get<ModelCatalog>('/tree-count/models?check=true',{timeout:readTimeout})
             setVerifiedTreeModels(data)
             const allowed=new Set(data.models.filter(model=>model.available).map(model=>model.id))
-            setTreeConfig(c=>({...c,model:allowed.has(c.model)?c.model:'',verification_model:allowed.has(c.verification_model)?c.verification_model:''}))
+            setTreeConfig(c=>({...c,model:allowed.has(c.model)?c.model:'',verification_model:c.verification_model==='primary'||allowed.has(c.verification_model)?c.verification_model:''}))
             setTreeAvailability(data.default?allowed.size+t(' models listed for this project. Default: ')+data.default+'.':t('This project lists no supported tree-counting models.'))
           }catch(err){setTreeAvailability(errorMessage(err))}finally{setCheckingTree(false)}
         }}>{t('Check Gemini access')}</button>
@@ -558,7 +622,8 @@ function UploadStage({detail,reload,farmer=false}: {detail: SurveyDetail;reload:
         </select></label>
         <label className="check"><input type="checkbox" checked={treeConfig.verify} onChange={e=>setTreeConfig(c=>({...c,verify:e.target.checked}))}/> {t('Independent verification')} {t('Selected risks')}</label>
         {treeConfig.verify&&<label>{t('Verification model')}<select value={treeConfig.verification_model} onChange={e=>setTreeConfig(c=>({...c,verification_model:e.target.value}))}>
-          <option value="">{t('Use primary model')}</option>{treeChoices.map(m=><option key={m.id} value={m.id} disabled={m.available===false}>{m.name}</option>)}
+          <option value="">{t('Automatic')}{preferredTreeVerifier?` · ${preferredTreeVerifier.name}`:''}</option>
+          <option value="primary">{t('Use primary model')}</option>{treeChoices.map(m=><option key={m.id} value={m.id} disabled={m.available===false}>{m.name}</option>)}
         </select></label>}
       </div>}
     </Panel>}
@@ -616,6 +681,7 @@ function ReviewStage({detail,user,decision,reload}: {detail:SurveyDetail;user:Us
     :candidateResult.record)
   const [date,setDate]=useState(s.plan?.approved_date||s.review.proposed_date||'')
   const [progress,setProgress]=useState(s.plan?.progress||'not_started')
+  const [reschedule,setReschedule]=useState<{revision:number;date:string}>()
   const [busy,setBusy]=useState(false)
   const [msg,setMsg]=useState('')
   const [formError,setFormError]=useState('')
@@ -648,7 +714,10 @@ function ReviewStage({detail,user,decision,reload}: {detail:SurveyDetail;user:Us
   const suggested=detail.results.flatMap(r=>((r.record?.individual_bunches?.length?r.record.individual_bunches:r.record?[r.record]:[])))
     .map(r=>r.fruit_intelligence?.harvest_time).filter(t=>t?.harvest_window_start&&t.harvest_window_end)
   const notesPanel = <Panel title={supervisor?t('Supervisor Notes'):s.state==='approved'?t('Approved Harvest Plan'):decision?t('Decision Panel'):t('Manager Review')}>
-        {s.state==='approved'&&!supervisor?<div className="form"><p>{t("Approved date")} <strong>{prettyDate(s.plan?.approved_date)}</strong></p><label>{t("Execution status")}<select value={progress} disabled={!managerAssigned||!!s.plan?.actual_date} onChange={e=>setProgress(e.target.value)}><option value="not_started">{t("Not started")}</option><option value="in_progress">{t("In progress")}</option><option value="completed">{t("Completed")}</option></select></label>{s.farm_id&&progress==='completed'&&<div className="filter-grid">
+        {s.state==='approved'&&!supervisor?<div className="form"><div className="actions"><p>{t("Approved date")} <strong>{prettyDate(s.plan?.approved_date)}</strong></p>
+          {managerAssigned&&s.plan&&!s.plan.actual_date&&s.plan.progress!=='completed'&&<button type="button" className="button secondary" disabled={busy}
+            onClick={()=>setReschedule({revision:s.revision,date:s.plan!.approved_date})}>{t('Reschedule Harvest')}</button>}</div>
+          <label>{t("Execution status")}<select value={progress} disabled={!managerAssigned||!!s.plan?.actual_date} onChange={e=>setProgress(e.target.value)}><option value="not_started">{t("Not started")}</option><option value="in_progress">{t("In progress")}</option><option value="completed">{t("Completed")}</option></select></label>{s.farm_id&&progress==='completed'&&<div className="filter-grid">
           <label>{t('Actual Harvest Date')}<input type="date" value={actual} disabled={!!s.plan?.actual_date||!managerAssigned} onChange={e=>setActual(e.target.value)}/></label>
           <label>{t('Harvest Quantity')}<input type="number" min="0.001" step="any" value={quantity} disabled={!!s.plan?.actual_date||!managerAssigned} onChange={e=>setQuantity(e.target.value)}/></label>
           <label>{t('Unit')}<select value={unit} disabled={!!s.plan?.actual_date||!managerAssigned} onChange={e=>setUnit(e.target.value)}><option value="kg">{t('kg')}</option><option value="tonnes">{t('tonnes')}</option></select></label>
@@ -690,6 +759,13 @@ function ReviewStage({detail,user,decision,reload}: {detail:SurveyDetail;user:Us
       {(supervisor||decision)&&notesPanel}
     </div>
     {detail.results.length>0&&<details className="panel review-evidence"><summary>{t("Survey images and analysis evidence")}</summary><Findings detail={detail}/></details>}
+    {reschedule&&<EditDialog title="Reschedule Harvest" onClose={()=>setReschedule(undefined)} onSave={async fields=>{
+      await api.patch('/surveys/'+s._id+'/harvest-plan',{approved_date:fields.get('approved_date'),reason:fields.get('reason'),expected_revision:reschedule.revision})
+      setMsg('Harvest plan updated.');reload()
+    }}>
+      <label>{t('New harvest date')}<input type="date" name="approved_date" required min={today()} defaultValue={reschedule.date<today()?undefined:reschedule.date}/></label>
+      <label>{t('Reason for rescheduling')}<textarea name="reason" required rows={4} maxLength={1000}/></label>
+    </EditDialog>}
     {candidate&&<RecordDialog title={candidate.label} onClose={()=>setCandidate(undefined)}>
       {candidateRecord?<FruitCards record={candidateRecord}/>:<Badge value={candidate.readiness}/>}
       {candidateResult&&<div className="image-rail">{s.images.filter(image=>candidateResult.image_ids.includes(image._id))
@@ -727,6 +803,7 @@ const treeStageLabels: Record<string,string> = {
   'image preprocessing':'Image preprocessing',
   'crown detection':'Crown detection',
   'species classification':'Species classification',
+  'waiting for Gemini rate limit':'Waiting for Gemini before retrying',
   'ambiguous species verification':'Selective verification',
   'preparing results':'Preparing results',
 }
@@ -779,6 +856,27 @@ function ReturnFarmerEvidence({detail,user,reload}:{detail:SurveyDetail;user:Use
   </Panel>
 }
 
+function CancelAnalysis({job,user,reload}:{job:Job;user:User;reload:()=>void}) {
+  const confirm=useConfirm()
+  const [pending,setPending]=useState(false)
+  const [sent,setSent]=useState(false)
+  const [error,setError]=useState('')
+  if(!job.active||(job.requested_by&&job.requested_by!==user._id))return null
+  async function cancel() {
+    if(!await confirm(t('Cancel this analysis? Completed results and uploaded images will be kept.')))return
+    setPending(true);setError('')
+    try {
+      await api.post('/jobs/'+job._id+'/cancel')
+      setSent(true);reload()
+    } catch(err){setError(errorMessage(err))}finally{setPending(false)}
+  }
+  return <>
+    {job.cancel_requested||sent?<p role="status">{t('Stopping analysis. A request already in progress may take a moment to finish.')}</p>:
+      <button type="button" className="button secondary" disabled={pending} onClick={()=>void cancel()}>{t('Cancel analysis')}</button>}
+    {error&&<p className="alert" role="alert">{error}</p>}
+  </>
+}
+
 export function SurveyPage({user}: {user:User}) {
   const {id,step}=useParams()
   const [params]=useSearchParams()
@@ -786,19 +884,6 @@ export function SurveyPage({user}: {user:User}) {
   const current=step||'results'
   const supervisor=user.role==='supervisor'
   const {data,error,reload}=useSurveyDetail(path,current)
-  const [cancelPending,setCancelPending]=useState<string>()
-  const [cancelError,setCancelError]=useState<{jobId:string; message:string}>()
-  async function cancelAnalysis(jobId:string) {
-    setCancelError(undefined)
-    setCancelPending(jobId)
-    try {
-      await api.post('/jobs/'+jobId+'/cancel')
-      reload()
-    } catch(err) {
-      setCancelError({jobId,message:errorMessage(err)})
-      setCancelPending(undefined)
-    }
-  }
   const farmer=user.role==='farmer'
   const historyPage=useLocalPage(data?.survey.history||[],id||'')
   const destination=farmer?'/my-surveys':supervisor?'/history':'/reviews'
@@ -820,7 +905,7 @@ export function SurveyPage({user}: {user:User}) {
   const reportKind=!fruitEnabled?'tree':requestedKind==='harvest'?'harvest':!treeEnabled||requestedKind==='health'?'health':'tree'
   const tabs=capture?[['upload','Upload images'],['progress','Analysis progress'],['results','AI results'],['review',farmer?'Submit for Supervisor Verification':'Review & send']]:
     farmer?[['results','AI results']]:supervisor?[['results','AI results'],['review','Survey review']]:[['results','Survey evidence'],['review','Survey review'],...(fruitEnabled?[['decision','Harvest decision']]:[])]
-  const titles: Record<string,string>={upload:'Upload Survey Images',progress:'AI Analysis in Progress',results:'AI Analysis Results',report:'Analysis Reports',
+  const titles: Record<string,string>={upload:'Upload Survey Images',progress:job?.active?'AI Analysis in Progress':'Analysis progress',results:'AI Analysis Results',report:'Analysis Reports',
     review:farmer?t('Submit for Supervisor Verification'):supervisor?t('Review & Send to Manager'):t('Survey Review'),decision:s.state==='approved'?t('Approved Harvest Plan'):t('Harvest Decision')}
   const descriptions: Record<string,string>={upload:s.analysis_mode==='tree'?'Overhead images for tree counting.':
       s.analysis_mode==='fruit'?'Oil palm fruit photos for Gemini assessment.':'Upload top-view and close-view images for one survey.',
@@ -872,8 +957,7 @@ export function SurveyPage({user}: {user:User}) {
       {showPercent&&<div className="progress-ring" role="progressbar" aria-label={t(treeEstimate?'Estimated analysis progress':'Analysis progress')} aria-valuenow={percent} style={{'--progress':percent+'%'} as CSSProperties}><span><strong>{percent}%</strong></span></div>}
       {treeEstimate&&<p className="muted">{t('Estimated analysis progress')}</p>}
       <Badge value={job.active&&job.cancel_requested?'cancelling':job.status}/><p>{job.done} of {job.total} {t("processed ·")} {job.failed} failed</p>
-      {job.active&&job.cancel_requested?<p role="status">{t('Stopping analysis. A request already in progress may take a moment to finish.')}</p>:
-      job.active&&<div role="status" className="muted">
+      {job.active&&!job.cancel_requested&&<div role="status" className="muted">
         {job.status==='queued'?<p>{t('Waiting for analysis worker')}</p>:<>
           {job.kind!=='fruit'&&job.tree_stage&&treeStageLabels[job.tree_stage]&&<p>{t(treeStageLabels[job.tree_stage])}</p>}
           {job.tree_retry&&<p>{t('Gemini retry')} {job.tree_retry.attempt}/{job.tree_retry.attempts} {job.tree_retry.delay>0&&<>· {t('Retry delay')} {Math.ceil(job.tree_retry.delay)}s</>}</p>}
@@ -881,15 +965,15 @@ export function SurveyPage({user}: {user:User}) {
           {job.fruit_model&&<p>{job.fruit_model}</p>}
         </>}
       </div>}
-      {job.active&&!job.cancel_requested&&<button type="button" className="button secondary"
-        disabled={cancelPending===job._id} onClick={()=>void cancelAnalysis(job._id)}>{t('Cancel analysis')}</button>}
-      {job.active&&cancelError?.jobId===job._id&&<p className="alert" role="alert">{cancelError.message}</p>}
-      {(!job.active||job.done>job.failed)&&<Link className="button" to={path+'/results'+(job.kind==='both'?'':'?view='+job.kind)}>{t("Open results")}</Link>}</div>:<Empty>{t("No analysis has been started.")} <Link to={path+'/upload'}>{t("Upload images")}</Link></Empty>}
+      <div className="actions"><CancelAnalysis key={job._id} job={job} user={user} reload={reload}/>
+        {(job.done>job.failed||(!job.active&&job.status!=='cancelled'))&&<Link className="button" to={path+'/results'+(job.kind==='both'?'':'?view='+job.kind)}>{t("Open results")}</Link>}
+        {job.status==='cancelled'&&<Link className="button" to={path+'/upload'}>{t('Back to uploads')}</Link>}</div></div>:<Empty>{t("No analysis has been started.")} <Link to={path+'/upload'}>{t("Upload images")}</Link></Empty>}
     </Panel><Panel title={t("Survey Info")}><dl className="facts"><div><dt>{t("Area")}</dt><dd>{s.area_name}</dd></div><div><dt>{t("Section")}</dt><dd>{s.section}</dd></div>
         <div><dt>{t("Supervisor")}</dt><dd>{s.supervisor_name}</dd></div><div><dt>{t("Survey date")}</dt><dd>{prettyDate(s.survey_date)}</dd></div><div><dt>{t("Images")}</dt><dd>{s.images.length} files</dd></div>
       </dl></Panel></div>:review&&farmer?<FarmerReview key={s._id} detail={data} reload={reload}/>:review?<ReviewStage key={s._id+current} detail={data} user={user} decision={current==='decision'} reload={reload}/>:
     <Findings key={s._id} detail={data} canRun={supervisor&&capture} reportControls={view=>s.farm_id&&
       <AnalysisReportPanel key={'report-'+view} kind={view==='tree'?'tree':'health'} detail={data} user={user} reload={reload} summary/>}/>}
-    {s.history.length>0&&<details className="panel"><summary>{t("Survey history")}</summary><ul className="timeline">{historyPage.items.map((h,i)=><li key={historyPage.pager.offset+i}><strong>{label(h.action)}</strong> · {h.user} · {prettyDate(h.at)}{h.notes&&<p>{h.notes}</p>}</li>)}</ul>{historyPage.pager.total>10&&<Pager {...historyPage.pager}/>}</details>}
+    {s.history.length>0&&<details className="panel"><summary>{t("Survey history")}</summary><ul className="timeline">{historyPage.items.map((h,i)=><li key={historyPage.pager.offset+i}><strong>{label(h.action)}</strong> · {h.user} · {prettyDate(h.at)}
+      {h.previous_date&&h.new_date&&<p>{prettyDate(h.previous_date)} → {prettyDate(h.new_date)}</p>}{h.notes&&<p>{h.notes}</p>}</li>)}</ul>{historyPage.pager.total>10&&<Pager {...historyPage.pager}/>}</details>}
   </>
 }

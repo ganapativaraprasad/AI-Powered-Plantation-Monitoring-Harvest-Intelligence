@@ -7,6 +7,7 @@ import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, readTimeout, type User } from './api'
 import { Badge, Empty, Header, LinkButton, MetricCards, Panel, Pending, RecordDialog, RecordTableRow, label, prettyDate, today, useData } from './shared'
 import type { Area, Survey } from './types'
+import { FieldWorkSummary } from './FieldAssignments'
 
 function SurveyRows({rows, dest, action}: {rows: Survey[]; dest?: string; action: string}) {
   const navigate=useNavigate()
@@ -120,6 +121,7 @@ export function Dashboard({user, telugu}: {user: User; telugu: boolean}) {
         {areaPage.pager.total>10&&<Pager {...areaPage.pager}/>}
       </Panel>}
     </div>
+    <FieldWorkSummary supervisor={!manager}/>
     {selectedArea&&<RecordDialog title={selectedArea.name} onClose={()=>setSelectedArea(undefined)}>
       <Facts items={ [['Farm',selectedArea.farm],['Supervisor',selectedArea.supervisor_name],
         ['Sections',selectedArea.sections.join(', ')]] }/>
@@ -156,7 +158,7 @@ export function Areas() {
             const rows=filteredAreas.filter(item=>item.supervisor_id===id&&(!area||item._id===area))
             if(!rows.length)return null
             const count=requests&&requests.total<=requests.items.length?requests.items.filter(item=>rows.some(row=>row._id===item.area_id)).length:'—'
-            const query=new URLSearchParams({supervisor:id,...(area?{area}:{})})
+            const query=new URLSearchParams({supervisor:id,supervisor_name:name,...(area?{area}:{})})
             const path='/reviews?'+query
             return <RecordTableRow key={id} onOpen={()=>navigate(path)}><td><span className="table-link"><Users size={16}/>{name}</span></td><td>{rows.map(item=>item.name).join(', ')}</td><td>{count}</td>
               <td><Link className="table-link" to={path}>{t("View areas")}</Link></td></RecordTableRow>
@@ -186,8 +188,9 @@ const queueCopy = {
 const queueSteps: Partial<Record<Queue,string>> = {
   uploads:'upload',results:'results','review-send':'review',reviews:'review',decisions:'decision',plans:'decision',
 }
+const surveyFilters=['survey_from','survey_to','harvest_from','harvest_to','analysis_mode','author_role','execution','assigned_only','open_only','order']
 
-export function SurveyList({kind}: {kind: Queue}) {
+export function SurveyList({kind, manager=false}: {kind: Queue;manager?:boolean}) {
   const navigate=useNavigate()
   const [params,setParams]=useSearchParams()
   const area=params.get('area')||''
@@ -210,6 +213,7 @@ export function SurveyList({kind}: {kind: Queue}) {
   if(supervisor)search.set('supervisor',supervisor)
   if(farmer)search.set('farmer_id',farmer)
   if(farm)search.set('farm_id',farm)
+  for(const key of surveyFilters)if(params.get(key))search.set(key,params.get(key)!)
   const {data,error,reload}=useData<SurveyPageData>('/surveys?'+search)
   const plans=kind==='plans'
   const copy=queueCopy[kind]
@@ -221,7 +225,10 @@ export function SurveyList({kind}: {kind: Queue}) {
     setParams(next)
   }
   const scopedAreas=areas?.filter(item=>!supervisor||item.supervisor_id===supervisor)
-  const supervisors=[...new Map(areas?.map(item=>[item.supervisor_id,item.supervisor_name]))]
+  const options=(title:string,key:string,values:[string,string][]) => <label key={key}>{t(title)}
+    <select value={params.get(key)||''} onChange={e=>filter(key,e.target.value)}>{values.map(([value,text])=><option value={value} key={value}>{t(text)}</option>)}</select>
+  </label>
+  const dateFilter=(key:string,title:string)=><label key={key}>{t(title)}<input type="date" value={params.get(key)||''} onChange={e=>filter(key,e.target.value)}/></label>
   if(kind==='uploads'&&(!farmer||!farm))return <Navigate to="/uploads" replace/>
   return <>
     <Header title={copy.title} intro={kind==='uploads'?[params.get('farmer_name')||farmer,params.get('farm_name')||farm].join(' · '):query?t('Survey results for “')+query+'”':copy.intro}
@@ -233,18 +240,35 @@ export function SurveyList({kind}: {kind: Queue}) {
           onChange={row=>{const next=new URLSearchParams(params);['farmer_id','farmer_name','farm_id','farm_name','page'].forEach(k=>next.delete(k));if(row){next.set('farmer_id',row._id);next.set('farmer_name',row.name||'')}setParams(next)}}/>
         <ValueHelp label="Farm" kind="farm" disabled={!farmer} context={{farmer_id:farmer}} value={farm?{_id:farm,name:params.get('farm_name')||undefined}:null}
           onChange={row=>{const next=new URLSearchParams(params);['farm_id','farm_name','page'].forEach(k=>next.delete(k));if(row){next.set('farm_id',row._id);next.set('farm_name',row.name||'')}setParams(next)}}/>
-        {closed&&<label>{t("Supervisor")}<select value={supervisor} onChange={e=>{
+        {(closed||manager)&&<ValueHelp label="Supervisor" kind="assigned_supervisor" value={supervisor?{_id:supervisor,name:params.get('supervisor_name')||areas?.find(item=>item.supervisor_id===supervisor)?.supervisor_name}:null} onChange={row=>{
           const next=new URLSearchParams(params)
-          if(e.target.value)next.set('supervisor',e.target.value);else next.delete('supervisor')
+          next.delete('supervisor');next.delete('supervisor_name')
+          if(row){next.set('supervisor',row._id);if(row.name)next.set('supervisor_name',row.name)}
           next.delete('area');next.delete('page');setParams(next)
-        }}><option value="">{t("All supervisors")}</option>{supervisors.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>}
+        }}/>}
         <label>{t("Area")}<select value={area} onChange={e=>filter('area',e.target.value)}><option value="">{t("All areas")}</option>{scopedAreas?.map(item=><option key={item._id} value={item._id}>{item.name}</option>)}</select></label>
         </>}
         {!closed&&<label>{t("Status")}<select value={state} onChange={e=>filter('state',e.target.value)}>{!editable&&<option value="">{t("All statuses")}</option>}{(kind==='uploads'?['draft','recheck']:editable?['reviewable','draft','recheck','supervisor_review']:['draft','supervisor_review','submitted','recheck','approved','rejected']).map(value=><option key={value} value={value}>{label(value)}</option>)}</select></label>}
-        {kind==='reports'&&<form className="report-search" key={query} onSubmit={e=>{e.preventDefault();filter('q',String(new FormData(e.currentTarget).get('q')||'').trim())}}>
+        <form className="report-search" key={query} onSubmit={e=>{e.preventDefault();filter('q',String(new FormData(e.currentTarget).get('q')||'').trim())}}>
           <label>{t("Find survey")}<input type="search" name="q" defaultValue={query} maxLength={100} placeholder={t("Area, section or supervisor")}/></label><button className="button secondary">{t("Search")}</button>
-        </form>}
+        </form>
       </div>
+      <details open={surveyFilters.some(key=>params.has(key))||undefined}>
+        <summary>{t('More filters')}</summary>
+        <div className="filters queue-filters">
+          {dateFilter('survey_from','Survey date from')}{dateFilter('survey_to','Survey date to')}
+          {options('Analysis module','analysis_mode',[['','All'],['tree','Tree counting'],['fruit','Fruit health'],['both','Tree counting and fruit health']])}
+          {kind!=='uploads'&&options('Survey author','author_role',[['','All'],['supervisor','Supervisor'],['farmer','Farmer']])}
+          {manager&&options('Responsibility','assigned_only',[['','All visible surveys'],['true','Assigned to me']])}
+          {kind==='reports'&&options('Survey workload','open_only',[['','All'],['true','Open surveys']])}
+          {plans&&<>{dateFilter('harvest_from','Harvest date from')}{dateFilter('harvest_to','Harvest date to')}
+            {options('Execution status','execution',[['','All'],['not_started','Not started'],['in_progress','In progress'],['completed','Completed'],['overdue','Overdue']])}</>}
+          {options('Sort by','order',[['','Last updated'],['newest','Newest survey date'],['oldest','Oldest survey date']])}
+          <button type="button" className="button secondary" onClick={()=>{
+            const next=new URLSearchParams(params);for(const key of [...surveyFilters,'page'])next.delete(key);setParams(next)
+          }}>{t('Clear extra filters')}</button>
+        </div>
+      </details>
     </Panel>
     {closed&&data&&<MetricCards items={plans?[
       {icon:ClipboardCheck,name:'Approved Surveys',value:data.total,tone:'green'},

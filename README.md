@@ -111,11 +111,11 @@ Values set in the backend terminal environment take precedence over `backend/.en
 
 ### Local palm counting
 
-On the machine that runs FastAPI, set `TREE_COUNT_LOCAL_DIR=~/palm-detection` in `backend/.env`. Use a checkout with the detector bundle under `output/refinement/` and the BioCLIP model and classifier under `weights/`. If the checkout has `weights/bioclip-oil-palm-assist.json`, its referenced checkpoint must also be present. On Windows, set `TREE_COUNT_LOCAL_PYTHON` to the model environment's `Scripts/python.exe`.
+On the machine that runs FastAPI, set `TREE_COUNT_LOCAL_DIR=~/palm-detection` in `backend/.env`. Use a checkout with the detector bundle under `output/refinement/` and `weights/bioclip-vit-b16.bin`. For mixed oil-palm and coconut images, install `weights/bioclip-mixed-crowns.pt` in a checkout that supports two-view species classification. The worker selects this checkpoint when present and uses `weights/bioclip-aerial-head.pt` otherwise. The optional `weights/bioclip-oil-palm-assist.json` and its referenced checkpoint apply to the aerial head. On Windows, set `TREE_COUNT_LOCAL_PYTHON` to the model environment's `Scripts/python.exe`.
 
 After restarting FastAPI, choose **Local palm model** or **Gemini** under **Top View Images**. The local model counts palm crowns, with separate labels for oil palm, coconut, and uncertain species. Gemini can count additional tree and plant types, so the totals can cover different things. The selection also applies to tree retries and **Analyze both modules**. Fruit health uses Gemini and requires Gemini access.
 
-For dense canopy photos, the local model searches for additional crowns and checks some oil palm labels against tighter crops. The annotation shows purple markers for possible crowns outside the automatic count and gray markers for counted crowns whose species is uncertain.
+The mixed-crown classifier checks two crop views per crown and uses tighter crops for nearby crowns. In dense canopy photos, possible missed crowns and weak detections near the frame edge are flagged for review. The annotation shows purple markers for crowns outside the automatic count and gray markers for counted crowns whose species is uncertain. Run tree counting again to generate updated labels and counts for earlier scans.
 
 ## Troubleshooting
 

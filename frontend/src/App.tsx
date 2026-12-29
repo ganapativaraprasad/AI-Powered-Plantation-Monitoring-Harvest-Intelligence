@@ -1,16 +1,17 @@
 import { t, setLanguage, isTelugu } from './language'
 import { lazy, Suspense, useEffect, useLayoutEffect, useState, type FormEvent } from 'react'
-import { ArrowRight, BarChart3, Bell, ChevronDown, CircleHelp, ClipboardCheck, ClipboardList, Eye, EyeOff, FileText, LayoutGrid, Leaf, LogOut, MapPin, Menu, Search, Send, Sprout, Upload, UserRound, X } from 'lucide-react'
+import { ArrowRight, BarChart3, Bell, ChevronDown, CircleHelp, ClipboardCheck, ClipboardList, FileText, LayoutGrid, Leaf, LogOut, MapPin, Menu, Search, Send, Sprout, Upload, UserRound, X } from 'lucide-react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api, login, logout, refreshSession, errorMessage, type User } from './api'
 import { Areas, Dashboard, SurveyList } from './Dashboard'
 import { SurveyPage } from './Survey'
 import { AnalysisReports, reportPath, reportTitles } from './AnalysisReports'
-import { Empty, Header, Panel, Pending, label, prettyDate, useData } from './shared'
+import { Empty, Header, Panel, PasswordField, Pending, label, prettyDate, useData } from './shared'
 import type { Notice } from './types'
 import { ScreenPopover } from './popups'
 import { Pager, type Page } from './farmers/tables'
-import { FarmAssignments, StaffManagement } from './Administration'
+import { StaffManagement } from './Administration'
+import { FarmAssignments } from './FieldAssignments'
 import { AccountProfile, type AccountDetails } from './Profile'
 
 const SurveyAreas = lazy(() => import('./SurveyAreas'))
@@ -18,9 +19,10 @@ const registry = () => import('./farmers/Directory')
 const farmPages = () => import('./farmers/FarmPage')
 const Farmers = lazy(() => registry().then(module => ({default:module.Farmers})))
 const FarmerForm = lazy(() => registry().then(module => ({default:module.FarmerForm})))
-const EditFarmer = lazy(() => registry().then(module => ({default:module.EditFarmer})))
+const FarmerEditPage = lazy(() => registry().then(module => ({default:module.FarmerEditPage})))
 const FarmerProfile = lazy(() => registry().then(module => ({default:module.FarmerProfile})))
 const FarmForm = lazy(() => registry().then(module => ({default:module.FarmForm})))
+const FarmEditPage = lazy(() => registry().then(module => ({default:module.FarmEditPage})))
 const FarmList = lazy(() => registry().then(module => ({default:module.FarmList})))
 const FarmerHome = lazy(() => farmPages().then(module => ({default:module.FarmerHome})))
 const FarmPage = lazy(() => farmPages().then(module => ({default:module.FarmPage})))
@@ -31,7 +33,6 @@ const Harvests = lazy(() => import('./farmers/Harvests').then(module => ({defaul
 function Brand(){return <div className="brand"><span className="brand-icon"><Leaf size={25}/></span><strong>{t("Plantation Intelligence")}</strong></div>}
 
 function SignIn({signed}: {signed:(u:User)=>void}){
-  const [showPassword,setShowPassword]=useState(false)
   const [te,switchLogin]=useState(isTelugu)
   const [pending,setPending]=useState(false)
   const [error,setError]=useState('')
@@ -45,16 +46,7 @@ function SignIn({signed}: {signed:(u:User)=>void}){
   return <main className="login-page"><div className="login-card"><div className="login-head"><Brand/><button type="button" className="button secondary" onClick={()=>{setLanguage(!te);switchLogin(!te)}}>{te?"English":"తెలుగు"}</button></div><h1>{t("Sign in")}</h1><p>{t("Open your plantation workspace.")}</p>
     <form className="form" onSubmit={submit}>
       <label>{t("Username, email or Farmer ID")}<input name="email" type="text" required autoComplete="username" autoCapitalize="none" spellCheck={false}/></label>
-      <div className="login-password">
-        <label htmlFor="login-password">{t("Password")}</label>
-        <div className="login-password-field">
-          <input id="login-password" name="password" type={showPassword?'text':'password'} required autoComplete="current-password"/>
-          <button type="button" className="icon-button" aria-label={t(showPassword?'Hide password':'Show password')}
-            aria-controls="login-password" onClick={()=>setShowPassword(value=>!value)}>
-            {showPassword?<EyeOff size={18} aria-hidden="true"/>:<Eye size={18} aria-hidden="true"/>}
-          </button>
-        </div>
-      </div>
+      <PasswordField label="Password" name="password" required autoComplete="current-password"/>
       {error&&<p className="alert" role="alert">{error}</p>}
       <button className="button" disabled={pending}>{pending?t('Signing in…'):t('Continue')} <ArrowRight size={17}/></button>
     </form></div><div className="login-side"><div className="login-emblem"><Sprout size={60}/></div><h2>{t("Field surveys.")}<br/>{t("Harvest decisions.")}</h2><p>{t("Review plantation evidence and coordinate harvest work from one place.")}</p></div></main>
@@ -91,7 +83,7 @@ function Notifications(){
   </>
 }
 
-function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
+function Shell({user,signout,onUserChange}: {user:User;signout:()=>Promise<void>;onUserChange:(user:User)=>void}){
   const admin=user.role==='admin'
   const manager=user.role==='manager'
   const farmer=user.role==='farmer'
@@ -102,6 +94,10 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
   const [menu,setMenu]=useState<'help'|'account'|null>(null)
   useEffect(()=>{setDrawer(false);setMenu(null)},[location.pathname,location.search])
   function chooseLanguage(te:boolean){setLanguage(te);setTelugu(te)}
+  function updateUser(next:User){
+    if(next.language&&next.language!==user.language)chooseLanguage(next.language==='te')
+    onUserChange(next)
+  }
   const account=useData<AccountDetails>('/account/me')
   const noticesEnabled=account.data?.preferences.notifications_enabled!==false
   const notices=useData<Notice[]>(admin||!noticesEnabled?'':'/notifications',20000)
@@ -117,6 +113,7 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
     ['Approved Plans','ఆమోదించిన ప్రణాళికలు','/plans',Sprout],
   ] as const:[
     ['Overview','అవలోకనం','/',LayoutGrid],['Farmers','రైతులు','/farmers',UserRound],['Survey Areas','సర్వే ప్రాంతాలు','/areas',MapPin],
+    ['My assignments','నా కేటాయింపులు','/my-assignments',ClipboardCheck],
     ['Upload Images','చిత్రాలను అప్‌లోడ్ చేయండి','/uploads',Upload],
     ['AI Results','AI ఫలితాలు','/results',BarChart3],['Review & Send','సమీక్షించి పంపండి','/review-send',Send],
   ] as const
@@ -157,24 +154,26 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
         <Suspense fallback={<Pending/>}>{admin?<Routes>
           <Route index element={<AdminOverview/>}/>
           <Route path="/staff" element={<StaffManagement user={user}/>}/>
-          <Route path="/farm-assignments" element={<FarmAssignments/>}/>
-          <Route path="/account" element={<AccountProfile user={user} signout={signout} telugu={telugu} chooseLanguage={chooseLanguage} account={account}/>}/>
+          <Route path="/farm-assignments" element={<FarmAssignments user={user}/>}/>
+          <Route path="/account" element={<AccountProfile user={user} signout={signout} onUserChange={updateUser} telugu={telugu} chooseLanguage={chooseLanguage} account={account}/>}/>
           <Route path="*" element={<Navigate to="/" replace/>}/>
         </Routes>:<Routes>
           <Route index element={farmer?<FarmerHome/>:<Dashboard user={user} telugu={telugu}/>}/>
           {!farmer&&<Route path="/farmers" element={<Farmers user={user}/>}/>}
-          {!farmer&&<Route path="/farmers/:farmerId/:tab?" element={<FarmerProfile user={user}/>}/>}
+          {!farmer&&<Route path="/farmers/:farmerId/:tab?" element={<FarmerProfile user={user} signout={signout}/>}/>}
           {user.role==='supervisor'&&<Route path="/farmers/new" element={<FarmerForm user={user}/>}/>}
-          {user.role==='supervisor'&&<Route path="/farmers/:farmerId/edit" element={<EditFarmer user={user}/>}/>}
+          {user.role==='supervisor'&&<Route path="/farmers/:farmerId/edit" element={<FarmerEditPage user={user} onUserChange={updateUser}/>}/>}
           {user.role==='supervisor'&&<Route path="/farmers/:farmerId/new-farm" element={<FarmForm/>}/>}
+          {user.role==='supervisor'&&<Route path="/farms/:farmId/edit" element={<FarmEditPage/>}/>}
           <Route path="/farms/:farmId/:tab?" element={<FarmPage user={user}/>}/>
           {!manager&&<Route path="/farms/:farmId/new-survey" element={<FarmSurveyForm user={user}/>}/>}
           {!manager&&<Route path="/farm-surveys/new" element={<FarmSurveyForm user={user}/>}/>}
           {farmer&&<Route path="/my-farms" element={<FarmList user={user} farmerId={user._id}/>}/>}
           {farmer&&<Route path="/my-surveys" element={<FarmSurveys user={user}/>}/>}
           {farmer&&<Route path="/my-harvests" element={<><Header title="My Harvests"/><Harvests user={user} farmerId={user._id}/></>}/>}
-          {farmer&&<Route path="/my-profile/:tab?" element={<FarmerProfile user={user}/>}/>}
-          <Route path="/account" element={<AccountProfile user={user} signout={signout} telugu={telugu} chooseLanguage={chooseLanguage} account={account}/>}/>
+          {farmer&&<Route path="/my-profile/:tab?" element={<FarmerProfile user={user} signout={signout}/>}/>}
+          {farmer&&<Route path="/my-profile/edit" element={<FarmerEditPage user={user} onUserChange={updateUser}/>}/>}
+          <Route path="/account" element={<AccountProfile user={user} signout={signout} onUserChange={updateUser} telugu={telugu} chooseLanguage={chooseLanguage} account={account}/>}/>
           {!farmer&&<Route path="/areas" element={manager?<Areas/>:<SurveyAreas user={user}/>}/>}
           {!farmer&&<Route path="/areas/map" element={<SurveyAreas user={user}/>}/>}
           {!farmer&&!manager&&<Route path="/areas/new" element={<Navigate to="/uploads" replace/>}/>}
@@ -186,8 +185,9 @@ function Shell({user,signout}: {user:User;signout:()=>Promise<void>}){
           {manager&&<Route path="/decisions" element={<SurveyList kind="decisions"/>}/>}
           {manager&&<Route path="/plans" element={<SurveyList kind="plans"/>}/>}
           {manager&&<Route path="/staff" element={<StaffManagement user={user}/>}/>}
-          {manager&&<Route path="/farm-assignments" element={<FarmAssignments/>}/>}
-          {!farmer&&<Route path="/history" element={<SurveyList kind="reports"/>}/>}
+          {manager&&<Route path="/farm-assignments" element={<FarmAssignments user={user}/>}/>}
+          {user.role==='supervisor'&&<Route path="/my-assignments" element={<FarmAssignments user={user}/>}/>}
+          {!farmer&&<Route path="/history" element={<SurveyList kind="reports" manager={manager}/>}/>}
           <Route path="/analysis-reports" element={<AnalysisReports user={user}/>}/>
           <Route path="/surveys/:id/:step?" element={<SurveyPage user={user}/>}/>
           <Route path="/notifications" element={<Notifications/>}/>
@@ -241,5 +241,5 @@ export function App(){
   if(activation)return <ActivateFarmer secret={activation} close={()=>{setActivation(null);navigate('/',{replace:true})}}/>
   if(user===undefined)return <Pending/>
   if(!user)return <SignIn signed={next=>{if(next.language)setLanguage(next.language==='te');setUser(next)}}/>
-  return <Shell user={user} signout={async()=>{await logout();setUser(null)}}/>
+  return <Shell user={user} onUserChange={setUser} signout={async()=>{await logout();setUser(null)}}/>
 }

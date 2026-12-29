@@ -1,7 +1,7 @@
 """Exercise farmer records, survey scope, migration and harvest dates against MongoDB."""
 import os
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from secrets import token_urlsafe
 
 from backend.app.auth import passwords
@@ -64,12 +64,12 @@ class FarmerWorkflowTests(unittest.TestCase):
         self.farmer(supervisor, "9777777777", "Another farmer")
         path = "/farmers/" + original["_id"]
         details = {**self.locations, "name": "Updated name", "mobile": "+91 9666666666",
-                   "email": "Farmer@Example.invalid", "address": "New address", "language": "te"}
+                   "email": "Farmer@Example.invalid", "address": "New address", "language": "te", "expected_version": 0}
         deactivation = {"status": "inactive", "reason": "  Farmer requested a pause.  "}
-        self.api("PUT", path, manager, 403, json=details)
+        self.api("PATCH", path, manager, 403, json=details)
         self.api("PATCH", path + "/status", manager, 403, json=deactivation)
-        self.api("PUT", path, supervisor, 409, json={**details, "mobile": "+91 9777777777"})
-        updated = self.api("PUT", path, supervisor, json=details)
+        self.api("PATCH", path, supervisor, 409, json={**details, "mobile": "+91 9777777777"})
+        updated = self.api("PATCH", path, supervisor, json=details)
         self.assertEqual((updated["name"], updated["email"], updated["registered_date"]),
                          ("Updated name", "farmer@example.invalid", original["registered_date"]))
         self.assertEqual(self.api("GET", "/farmers?q=Updated", supervisor)["total"], 1)
@@ -96,11 +96,10 @@ class FarmerWorkflowTests(unittest.TestCase):
         invite = self.api("POST", invite_path, supervisor, 201)["token"]
         self.api("POST", "/auth/activate-farmer", expected=204, json={"token": invite, "password": password})
         farmer = self.login_as(updated["email"], password)
-        self.api("PUT", path, supervisor, json={**details, "name": "Final name", "email": "other@example.invalid"})
+        self.api("PATCH", path, supervisor, json={**details, "expected_version": updated["profile_version"], "name": "Final name", "email": "other@example.invalid"})
         current = self.api("GET", "/auth/me", farmer)
         self.assertEqual((current["name"], current["language"], current["email"]),
                          ("Final name", "te", updated["email"]))
-        self.api("PUT", path, farmer, 403, json=details)
         self.api("PATCH", status_path, farmer, 403, json=deactivation)
         self.api("PATCH", status_path, supervisor, 204, json=deactivation)
         self.api("POST", "/auth/login", expected=401, json={"email": updated["email"], "password": password})
@@ -154,6 +153,110 @@ class FarmerWorkflowTests(unittest.TestCase):
         self.api("GET", "/fruit/evaluation/metrics", farmer, 403)
         self.api("GET", "/fruit/models?check=true", farmer, 403)
 
+    def test_farmer_and_staff_profile_edits_are_scoped_and_versioned(self):
+        supervisor = self.login("supervisor")
+        manager = self.login("manager")
+        password = token_urlsafe(24)
+        initial = {**self.locations, "name": "Farmer before edit", "mobile": "9888888870", "email": "farmer-owner@example.com"}
+        created = self.api("POST", "/farmers", supervisor, 201, json=initial)
+        other = self.farmer(supervisor, "9888888871", "Other farmer")
+        ident = created["_id"]
+        path = "/farmers/" + ident
+        farm = self.farm(ident, supervisor)
+        invite = self.api("POST", "/auth/farmer-invitations/" + ident, supervisor, 201)
+        self.api("POST", "/auth/activate-farmer", expected=204, json={"token": invite["token"], "password": password})
+        farmer = self.login_as("farmer-owner@example.com", password)
+        self.assertTrue(self.api("GET", path, farmer)["farmer"]["can_edit_profile"])
+        self.assertTrue(self.api("GET", path, supervisor)["farmer"]["can_edit_profile"])
+        self.assertFalse(self.api("GET", path, manager)["farmer"]["can_edit_profile"])
+        changed = {**initial, "name": "Farmer after edit", "email": "farm-contact@example.com", "address": "New address", "expected_version": 0}
+        self.api("PATCH", path, manager, 403, json=changed)
+        self.api("PATCH", "/farmers/" + other["_id"], farmer, 404, json=changed)
+        self.api("PATCH", path, farmer, 422, json={**changed, "status": "inactive"})
+        self.api("PATCH", path, farmer, 409, json={**changed, "mobile": other["mobile"]})
+        updated = self.api("PATCH", path, farmer, json=changed)
+        self.assertEqual(updated["profile_version"], 1)
+        self.api("PATCH", path, supervisor, 409, json=changed)
+        self.api("PATCH", path, supervisor, json={**changed, "expected_version": 1, "postal_code": "534260"})
+        profile = self.api("GET", path, farmer)["farmer"]
+        self.assertEqual(profile["profile_history"][0]["fields"], ["postal_code"])
+        self.assertEqual(self.api("GET", "/auth/me", farmer)["name"], "Farmer after edit")
+        self.assertEqual(self.api("GET", "/auth/me", self.login_as(initial["email"], password))["email"], initial["email"])
+        self.assertEqual(self.api("GET", f"/farms/{farm['_id']}", supervisor)["farm"]["farmer_name"], "Farmer after edit")
+        farms = self.api("GET", "/administration/farms?farmer_name=after", manager)["items"]
+        self.assertEqual([item["_id"] for item in farms], [farm["_id"]])
+
+        staff_profile = {"name": "Updated supervisor", "work_phone": "+91 98888 88730", "base_district": "West Godavari",
+                         "language": "en", "expected_version": 0}
+        self.api("PATCH", "/auth/me/profile", farmer, 403, json=staff_profile)
+        self.api("PATCH", "/auth/me/profile", supervisor, 422, json={**staff_profile, "staff_code": "FORGED"})
+        result = self.api("PATCH", "/auth/me/profile", supervisor, json=staff_profile)
+        self.assertEqual((result["name"], result["profile_version"]), (staff_profile["name"], 1))
+        self.api("PATCH", "/administration/staff/demo-supervisor", manager, 409, json={"expected_version": 0, "job_title": "Field lead"})
+        self.api("PATCH", "/administration/staff/demo-supervisor", manager, json={"expected_version": 1, "job_title": "Field lead"})
+        self.assertEqual(self.api("GET", "/auth/me", supervisor)["job_title"], "Field lead")
+
+    def test_farm_section_and_survey_edits_preserve_identifiers_and_evidence(self):
+        supervisor = self.login("supervisor")
+        manager = self.login("manager")
+        owner = self.farmer(supervisor, "9888888872", "Field owner")["_id"]
+        farm = self.farm(owner, supervisor)
+        farm_path = "/farms/" + farm["_id"]
+        section = farm["sections"][0]["_id"]
+        farm_edit = {**self.locations, "name": "Corrected farm", "land_area": 5, "land_unit": "hectares", "crop_type": "Oil Palm",
+                     "plantation_type": "oil_palm", "expected_version": 0}
+        self.api("PATCH", farm_path, manager, 403, json=farm_edit)
+        self.api("PATCH", farm_path, supervisor, 422, json={**farm_edit, "supervisor_id": "someone"})
+        self.api("PATCH", farm_path, supervisor, 422, json={**farm_edit, "land_area": 0.1})
+        farm = self.api("PATCH", farm_path, supervisor, json=farm_edit)
+        self.assertEqual((farm["_id"], farm["sections"][0]["_id"], farm["metadata_version"]), (farm_path.split("/")[-1], section, 1))
+        self.assertAlmostEqual(farm["sections"][0]["area"] * 2.4710538147, 3)
+        section_path = farm_path + "/sections/" + section
+        self.api("PATCH", section_path, supervisor, 409, json={"name": "North rows", "area": 1, "expected_version": 0})
+        self.assertEqual(self.api("PATCH", section_path, supervisor, json={"name": "North rows", "area": 1, "expected_version": 1})["_id"], section)
+
+        survey = self.api("POST", "/surveys", supervisor, 201, json={"farm_id": farm["_id"], "farmer_id": owner, "survey_date": "2026-12-01"})
+        survey_path = "/surveys/" + survey["_id"]
+        survey_edit = {"survey_date": "2026-12-02", "notes": "Field correction", "section_id": section,
+                       "analysis_mode": "both", "expected_revision": 0}
+        survey = self.api("PATCH", survey_path, supervisor, json=survey_edit)
+        self.assertEqual((survey["section"], survey["notes"], survey["revision"]), ("North rows", "Field correction", 1))
+        self.api("PATCH", farm_path, supervisor, 409, json={**farm_edit, "expected_version": 2, "status": "inactive"})
+        self.api("PATCH", section_path, supervisor, 409, json={"name": "North rows", "area": 1, "status": "inactive", "expected_version": 2})
+        image = self.api("POST", survey_path+"/images", supervisor, 201, data={"view": "top"},
+                         files={"image": ("field.png", self.photo("green"), "image/png")})
+        self.api("PATCH", survey_path, supervisor, 409, json={**survey_edit, "expected_revision": 2, "section_id": None})
+        image_path = survey_path+"/images/"+image["_id"]
+        patch = {"view": "close", "captured_on": "2026-12-03", "expected_revision": 2}
+        edited = self.api("PATCH", image_path, supervisor, json=patch)
+        self.assertEqual((edited["grid_id"], edited["view"], edited["captured_on"]), (image["grid_id"], "close", "2026-12-03"))
+        self.api("PATCH", image_path, supervisor, 409, json=patch)
+        started = self.api("POST", "/fruit/analyze", supervisor, 202, json={"survey_id": survey["_id"], "image_ids": [image["_id"]]})
+        self.assertEqual(self.wait_job(started["_id"], supervisor)["status"], "completed")
+        refreshed = self.api("GET", survey_path, supervisor)["survey"]
+        self.api("PATCH", image_path, supervisor, 409, json={**patch, "expected_revision": refreshed["revision"]})
+        self.assertEqual(self.api("GET", survey_path, supervisor)["survey"]["images"][0]["_id"], image["_id"])
+
+    def test_reschedule_harvest_requires_responsible_manager_and_pending_plan(self):
+        supervisor = self.login("supervisor")
+        manager = self.login("manager")
+        db = self.app.state.db
+        survey = db.surveys.find_one({"state": "approved", "plan.progress": "not_started"})
+        self.assertIsNotNone(survey)
+        path = f"/surveys/{survey['_id']}/harvest-plan"
+        payload = {"approved_date": (date.today()+timedelta(days=20)).isoformat(), "reason": "Rain delay",
+                   "expected_revision": survey["revision"]}
+        self.api("PATCH", path, supervisor, 403, json=payload)
+        self.api("PATCH", path, manager, 422, json={**payload, "reason": " "})
+        result = self.api("PATCH", path, manager, json=payload)
+        self.assertEqual(result["plan"]["approved_date"], payload["approved_date"])
+        updated = db.surveys.find_one({"_id": survey["_id"]})
+        self.assertEqual(updated["history"][-1]["previous_date"], survey["plan"]["approved_date"])
+        self.assertEqual(db.notifications.count_documents({"survey_id": survey["_id"], "status": "rescheduled"}), 1)
+        self.api("PATCH", path, manager, 409, json=payload)
+        db.surveys.update_one({"_id": survey["_id"]}, {"$set": {"plan.progress": "completed"}})
+        self.api("PATCH", path, manager, 409, json={**payload, "expected_revision": result["revision"]})
+
     def test_supervisor_upload_destination(self):
         supervisor = self.login("supervisor")
         owner = self.farmer(supervisor, "9888888888", "Owner")["_id"]
@@ -203,6 +306,8 @@ class FarmerWorkflowTests(unittest.TestCase):
         self.api("PATCH", staff_path, staff_login, 403, json={"name": "Self edit"})
         self.api("PATCH", staff_path, manager, 409, json={"email": other_manager["email"]})
         self.api("PATCH", staff_path, manager, json={"name": " Updated supervisor ", "email": "UPDATED@example.com"})
+        self.api("GET", "/auth/me", staff_login, 401)
+        staff_login = self.login_as("updated@example.com", secret)
         profile = self.api("GET", "/auth/me", staff_login)
         self.assertEqual((profile["name"], profile["email"]), ("Updated supervisor", "updated@example.com"))
         self.api("PATCH", staff_path, manager, 422, json={"active": False})
@@ -237,13 +342,13 @@ class FarmerWorkflowTests(unittest.TestCase):
         password = token_urlsafe(20)
         person = self.api("POST", "/administration/staff", manager, 201, json={
             "name": "Field lead", "email": "lead@example.invalid", "password": password,
-            "role": "supervisor", "mobile": "+91 9876543210", "job_title": "Field Lead",
+            "role": "supervisor", "work_phone": "+91 9876543210", "job_title": "Field Lead",
         })
         supervisor = self.login_as(person["email"], password)
         db = self.app.state.db
         profile = "/account/me"
         details = self.api("GET", profile, supervisor)
-        self.assertEqual((details["mobile"], details["job_title"]), ("+91 9876543210", "Field Lead"))
+        self.assertEqual((details["work_phone"], details["job_title"]), ("+91 9876543210", "Field Lead"))
         self.assertEqual(details["managers"][0]["_id"], "demo-manager")
         self.assertEqual(details["preferences"], {"theme": "light", "notifications_enabled": True})
         self.assertNotIn("password_hash", details)
@@ -289,6 +394,61 @@ class FarmerWorkflowTests(unittest.TestCase):
         self.api("POST", "/auth/me/password", peer_login, 204, json={"current_password": password, "new_password": "new-password"})
         self.api("GET", "/auth/me", peer_login, 401)
         self.assertEqual(self.api("GET", "/auth/me", self.login_as(peer["email"], "new-password"))["_id"], peer["_id"])
+
+    def test_staff_profiles_visit_workflow_and_survey_filters(self):
+        manager = self.login("manager")
+        supervisor = self.login("supervisor")
+        password = token_urlsafe(22)
+        payload = {"name": " Field Supervisor ", "email": "Field@example.com", "role": "supervisor", "password": password,
+                   "staff_code": " field-17 ", "work_phone": "+91 98888 88440", "job_title": "Survey Lead",
+                   "base_district": "West Godavari", "start_date": "2026-11-01", "language": "te"}
+        person = self.api("POST", "/administration/staff", manager, 201, json=payload)
+        self.assertEqual((person["name"], person["email"], person["staff_code"]), ("Field Supervisor", "field@example.com", "FIELD-17"))
+        self.api("POST", "/administration/staff", manager, 409, json={**payload, "email": "other@example.com"})
+        self.api("POST", "/administration/staff", manager, 422, json={**payload, "work_phone": "123"})
+        auth = self.login_as(person["email"], password)
+        staff_path = "/administration/staff/" + person["_id"]
+        self.api("PATCH", staff_path, manager, json={"job_title": "Field Lead"})
+        self.assertEqual(self.api("GET", "/auth/me", auth)["job_title"], "Field Lead")
+        replacement = token_urlsafe(24)
+        self.api("PATCH", staff_path, manager, json={"password": replacement})
+        self.api("GET", "/auth/me", auth, 401)
+        auth = self.login_as(person["email"], replacement)
+        items = self.api("GET", "/administration/staff?q=FIELD-17&base_district=Godavari&farm_coverage=unassigned", manager)["items"]
+        self.assertEqual([(row["_id"], row["farm_count"]) for row in items], [(person["_id"], 0)])
+
+        owner = self.farmer(supervisor, "9888888840", "Visit planning owner")["_id"]
+        farm = self.farm(owner, supervisor)
+        base = "/administration/farms/" + farm["_id"]
+        assignment = {"supervisor_id": person["_id"], "expected_supervisor_id": "demo-supervisor",
+                      "expected_version": 0, "priority": "urgent", "next_visit_on": "2020-01-01", "instructions": "Check north block crowns."}
+        self.api("PUT", base+"/assignment", manager, json=assignment)
+        self.api("GET", base+"/assignment", supervisor, 404)
+        self.api("PUT", base+"/assignment", auth, 403, json=assignment)
+        planned = self.api("GET", base+"/assignment", auth)
+        self.assertNotIn("history", planned)
+        self.assertEqual((planned["visit_status"], planned["assignment"]["instructions"]), ("overdue", "Check north block crowns."))
+        matching = self.api("GET", "/administration/farms?priority=urgent&visit_status=overdue&district=Godavari", auth)
+        self.assertEqual([row["_id"] for row in matching["items"]], [farm["_id"]])
+        self.api("POST", base+"/visit", manager, 403, json={"expected_version": 1})
+        self.api("POST", base+"/visit", auth, 409, json={"expected_version": 0})
+        self.api("POST", base+"/visit", auth, json={"expected_version": 1, "notes": "North block covered."})
+        checked = self.api("GET", base+"/assignment", manager)
+        self.assertEqual(checked["visit_status"], "completed")
+        self.assertEqual(checked["history"][0]["notes"], "North block covered.")
+        self.assertEqual(self.api("GET", "/administration/field-summary", auth)["overdue"], 0)
+
+        survey = self.api("POST", "/surveys", auth, 201, json={"farm_id": farm["_id"], "farmer_id": owner,
+                          "survey_date": "2026-12-06", "analysis_mode": "tree"})
+        filters = "/surveys?survey_from=2026-12-06&survey_to=2026-12-06&analysis_mode=tree&author_role=supervisor&open_only=true&assigned_only=true"
+        self.assertEqual([row["_id"] for row in self.api("GET", filters, manager)["items"]], [survey["_id"]])
+        self.api("GET", "/surveys?survey_from=2026-12-10&survey_to=2026-12-01", manager, 422)
+        self.api("PUT", base+"/assignment", manager, json={**assignment, "expected_supervisor_id": person["_id"],
+                 "expected_version": 2, "next_visit_on": "2020-01-02"})
+        after = self.api("GET", base+"/assignment", auth)
+        self.assertEqual((after["visit_status"], after["open_surveys"]), ("overdue", 1))
+        self.api("PUT", base+"/assignment", manager, 409, json={**assignment, "supervisor_id": "demo-supervisor",
+                 "expected_supervisor_id": person["_id"], "expected_version": 3})
 
     def test_land_map_scope_and_boundary_import(self):
         supervisor = self.login("supervisor")

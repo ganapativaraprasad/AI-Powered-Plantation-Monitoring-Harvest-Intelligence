@@ -1,9 +1,9 @@
 import { t, isTelugu } from './language'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type FormEvent, type InputHTMLAttributes, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { AlertTriangle, ArrowRight, Inbox, LoaderCircle, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, ArrowRight, Eye, EyeOff, Inbox, LoaderCircle, type LucideIcon } from 'lucide-react'
 import { api, errorMessage, readTimeout } from './api'
-import type { ImageRecord } from './types'
+import type { EditEvent, ImageRecord } from './types'
 import { ModalDialog } from './popups'
 
 export const label = (x?: string | null) => x ? t(x.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())) : t('Unknown')
@@ -15,6 +15,20 @@ export function prettyDate(value?: string | null) {
 }
 export const today = () => new Date().toLocaleDateString('en-CA')
 export const isEditable = (state: string) => ['draft','recheck'].includes(state)
+
+export function PasswordField({label:title,id,...props}:Omit<InputHTMLAttributes<HTMLInputElement>,'type'> & {label:string}) {
+  const [visible,setVisible]=useState(false)
+  const generatedId=useId()
+  const inputId=id||generatedId
+  return <div className="password-field">
+    <label htmlFor={inputId}>{t(title)}</label>
+    <div className="password-control">
+      <input {...props} id={inputId} type={visible?'text':'password'} spellCheck={false} autoCapitalize="none"/>
+      <button className="icon-button" type="button" aria-controls={inputId} aria-label={t(visible?'Hide password':'Show password')}
+        onClick={()=>setVisible(value=>!value)}>{visible?<EyeOff size={17}/>:<Eye size={17}/>}</button>
+    </div>
+  </div>
+}
 
 type RequestState<T> = {path: string; data?: T; error?: string}
 type DataLoader<T> = (path: string, signal: AbortSignal) => Promise<T>
@@ -85,6 +99,41 @@ export function RecordDialog({title,onClose,children}:{title:string;onClose:()=>
   return <ModalDialog title={title} className="record-dialog" onClose={onClose} footer={
     <button type="button" className="button secondary" onClick={onClose}>{t('Close details')}</button>
   }>{children}</ModalDialog>
+}
+
+export function EditDialog({title,onClose,onSave,children}:{title:string;onClose:()=>void;onSave:(fields:FormData)=>Promise<void>;children:ReactNode}) {
+  const id=useId()
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  async function submit(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if(busy)return
+    const fields=new FormData(event.currentTarget)
+    setBusy(true);setError('')
+    try {await onSave(fields);onClose()}
+    catch(err){setError(errorMessage(err))}
+    finally{setBusy(false)}
+  }
+  const close=()=>{if(!busy)onClose()}
+  return <ModalDialog title={title} className="record-dialog" onClose={close} footer={<>
+    <button className="button secondary" type="button" disabled={busy} onClick={close}>{t('Cancel')}</button>
+    <button className="button" type="submit" form={id} disabled={busy}>{t('Save changes')}</button>
+  </>}><form className="form" id={id} onSubmit={submit}>
+    {children}
+    {error&&<p className="alert" role="alert">{error}</p>}
+  </form></ModalDialog>
+}
+
+const editLabels:Record<string,string>={name:'Name',email:'Email Address',mobile:'Mobile Number',address:'Residential Address',
+  language:'Preferred Language',postal_code:'Postal Code',planted:'Planting date or year',description:'Farm Description',
+  staff_code:'Staff code',job_title:'Job title',work_phone:'Work phone',base_district:'Base district',start_date:'Start date',
+  land_area:'Land Area',land_unit:'Land Area Unit',crop_type:'Crop Type',plantation_type:'Plantation Type',estimated_count:'Estimated Tree Count'}
+
+export function EditHistory({entries}:{entries?:EditEvent[]}) {
+  if(!entries?.length)return null
+  return <details className="panel"><summary>{t('Recent edits')}</summary><ul className="timeline">{entries.map((event,index)=><li key={event.at+index}>
+    <strong>{event.user_name}</strong> · {prettyDate(event.at)}<p>{event.fields.map(field=>editLabels[field]?t(editLabels[field]):label(field)).join(', ')}</p>
+  </li>)}</ul></details>
 }
 
 export function Thumb({survey, image}: {survey: string; image: ImageRecord}) {

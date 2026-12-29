@@ -1,22 +1,23 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Camera, Copy, Eye, EyeOff, LogOut, ShieldCheck } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, errorMessage, type User } from './api'
 import { t } from './language'
-import { Badge, Header, Panel, Pending, prettyDate, useData } from './shared'
-import { useConfirm } from './popups'
+import { Badge, EditDialog, EditHistory, RecordDialog, PasswordField, Header, Panel, Pending, prettyDate, useData } from './shared'
+import { ModalDialog, useConfirm } from './popups'
 import './Profile.css'
 
 type Preferences = {theme: 'light' | 'dark'; notifications_enabled: boolean}
 export type AccountDetails = {
-  organization_id: string; created_at?: string; mobile?: string; job_title?: string;
+  organization_id: string; created_at?: string; work_phone?: string; job_title?: string;
   photo_updated_at?: string; preferences: Preferences;
   managers?: {_id: string; name: string; email: string}[];
   assigned_farms?: number; assigned_areas?: number;
 }
 
-export function AccountProfile({user, signout, telugu, chooseLanguage, account}: {
+export function AccountProfile({user, signout, telugu, chooseLanguage, account, onUserChange}: {
   user: User; signout: () => Promise<void>; telugu: boolean; chooseLanguage: (telugu: boolean) => void
+  onUserChange: (user: User) => void
   account: ReturnType<typeof useData<AccountDetails>>
 }) {
   const [busy, setBusy] = useState(false)
@@ -30,7 +31,15 @@ export function AccountProfile({user, signout, telugu, chooseLanguage, account}:
   const photoInput = useRef<HTMLInputElement>(null)
   const [photoUrl, setPhotoUrl] = useState('')
   const details = account.data
-  const [params] = useSearchParams()
+  const [params, setParams] = useSearchParams()
+  const editing = user.role !== 'farmer' && params.get('edit') === 'profile'
+  const editableProfile = useData<User>(editing ? '/auth/me' : '')
+  function showEditor(open: boolean) {
+    const next = new URLSearchParams(params)
+    if (open) next.set('edit', 'profile')
+    else next.delete('edit')
+    setParams(next, {replace: !open})
+  }
   const sections = [
     ['details', 'Account details'],
     ...(user.role === 'supervisor' ? [['assignments', 'Assignments']] : []),
@@ -92,7 +101,9 @@ export function AccountProfile({user, signout, telugu, chooseLanguage, account}:
     } catch (err) { setError(errorMessage(err)) } finally { setBusy(false) }
   }
   return <div className="account-profile">
-    <Header title="My Profile"/>
+    <Header title="My Profile" action={user.role === 'farmer' ?
+      <Link className="button secondary" to="/my-profile/edit">{t('Edit Profile')}</Link> :
+      <button className="button secondary" onClick={() => showEditor(true)}>{t('Edit Profile')}</button>}/>
     <section className="account-profile-identity" aria-label={t('Account details')}>
       <div className="account-avatar-control">
         {photoUrl ? <img className="account-profile-avatar" src={photoUrl} alt={user.name}/> :
@@ -114,10 +125,17 @@ export function AccountProfile({user, signout, telugu, chooseLanguage, account}:
             }}/>
         </>}
       </div>
-      <div><h2>{user.name}</h2><p>{details?.job_title ? details.job_title + ' · ' : ''}{t(role)}</p></div>
+      <div><h2>{user.name}</h2><p>{user.job_title ? user.job_title + ' · ' : ''}{t(role)}</p></div>
       <Badge value="active"/>
     </section>
     {profileError && <p role="alert" className="alert">{profileError}</p>}
+    {editing && (editableProfile.data && !editableProfile.error ?
+      <AccountEdit profile={editableProfile.data} close={() => showEditor(false)} saved={next => {
+        onUserChange(next)
+        account.reload()
+      }}/> : <RecordDialog title="Edit Profile" onClose={() => showEditor(false)}>
+        <Pending error={editableProfile.error} retry={editableProfile.reload}/>
+      </RecordDialog>)}
     <nav className="tabs workflow-tabs" aria-label={t('Profile sections')}>
       {sections.map(([id, label]) => <Link key={id} to={id === 'details' ? '/account' : '/account?section=' + id}
         className={section === id ? 'active' : undefined} aria-current={section === id ? 'page' : undefined}>{t(label)}</Link>)}
@@ -136,9 +154,13 @@ export function AccountProfile({user, signout, telugu, chooseLanguage, account}:
             {details && <>
               <dt>{t('Organization')}</dt><dd>{details.organization_id}</dd>
               {details.created_at && <><dt>{t('Account created')}</dt><dd>{prettyDate(details.created_at)}</dd></>}
-              {user.role === 'supervisor' && <>
-                <dt>{t('Mobile Number')}</dt><dd>{details.mobile || '—'}</dd>
-                <dt>{t('Job title')}</dt><dd>{details.job_title || '—'}</dd>
+              {user.role !== 'farmer' && <>
+                <dt>{t('Staff code')}</dt><dd>{user.staff_code || '—'}</dd>
+                <dt>{t('Work phone')}</dt><dd>{user.work_phone || details.work_phone || '—'}</dd>
+                <dt>{t('Job title')}</dt><dd>{user.job_title || details.job_title || '—'}</dd>
+                <dt>{t('Base district')}</dt><dd>{user.base_district || '—'}</dd>
+                <dt>{t('Start date')}</dt><dd>{prettyDate(user.start_date)}</dd>
+                <dt>{t('Preferred Language')}</dt><dd>{user.language === 'te' ? 'తెలుగు' : 'English'}</dd>
               </>}
             </>}
           </dl>
@@ -149,6 +171,7 @@ export function AccountProfile({user, signout, telugu, chooseLanguage, account}:
               }}>{t('Remove photo')}</button>
           </div>}
         </Panel>
+        <EditHistory entries={user.profile_history}/>
       </div>
       {user.role === 'supervisor' && <div hidden={section !== 'assignments'}>
         {details ? <Panel title="Assignments">
@@ -211,4 +234,54 @@ export function AccountProfile({user, signout, telugu, chooseLanguage, account}:
       </div>
     </div>
   </div>
+}
+
+export function PasswordEditor({signout,close}:{signout:()=>Promise<void>;close:()=>void}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [changed, setChanged] = useState(false)
+  const formId=useId()
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setError('')
+    const fields = new FormData(event.currentTarget)
+    if (fields.get('password') !== fields.get('confirm')) { setError(t('The passwords must match.')); return }
+    setBusy(true)
+    try {
+      await api.post('/auth/me/password', {current_password: fields.get('current'), new_password: fields.get('password')})
+      setChanged(true)
+    } catch (err) { setError(errorMessage(err)) } finally { setBusy(false) }
+  }
+  function finish(){
+    if(busy)return
+    if(!changed){close();return}
+    setBusy(true)
+    void signout().catch(err=>setError(errorMessage(err))).finally(()=>setBusy(false))
+  }
+  return <ModalDialog title="Edit Password" className="record-dialog" onClose={finish} footer={changed?
+    <button className="button" disabled={busy} type="button" onClick={finish}>{t('Sign out')}</button>:<>
+      <button className="button secondary" disabled={busy} type="button" onClick={finish}>{t('Cancel')}</button>
+      <button className="button" disabled={busy} type="submit" form={formId}>{t('Change password')}</button>
+    </>}>
+    {changed?<p role="status">{t('Password changed. Sign in again with your new password.')}</p>:
+      <form className="form" id={formId} onSubmit={submit}>
+        <PasswordField label="Current password" name="current" autoComplete="current-password" required autoFocus maxLength={256}/>
+        <PasswordField label="New Password" name="password" autoComplete="new-password" required minLength={5} maxLength={256}/>
+        <PasswordField label="Confirm Password" name="confirm" autoComplete="new-password" required minLength={5} maxLength={256}/>
+      </form>}
+    {error&&<p role="alert" className="alert">{error}</p>}
+  </ModalDialog>
+}
+
+function AccountEdit({profile,close,saved}:{profile:User;close:()=>void;saved:(user:User)=>void}) {
+  return <EditDialog title="Edit Profile" onClose={close} onSave={async fields=>{
+    const {data}=await api.patch<User>('/auth/me/profile',{...Object.fromEntries(fields),expected_version:profile.profile_version??0})
+    saved(data)
+  }}><div className="filter-grid">
+    <label>{t('Name')}<input name="name" defaultValue={profile.name} required maxLength={150} autoComplete="name"/></label>
+    <label>{t('Work phone')}<input name="work_phone" type="tel" defaultValue={profile.work_phone||''} maxLength={24} autoComplete="tel"/></label>
+    <label>{t('Base district')}<input name="base_district" defaultValue={profile.base_district||''} maxLength={100}/></label>
+    <label>{t('Preferred Language')}<select name="language" defaultValue={profile.language||'en'}>
+      <option value="en">English</option><option value="te">తెలుగు</option>
+    </select></label>
+  </div></EditDialog>
 }
