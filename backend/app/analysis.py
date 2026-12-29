@@ -1,6 +1,7 @@
 """Durable job records and a bounded, in-process analysis worker."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
+from io import BytesIO
 from threading import Event
 from time import perf_counter
 from typing import Literal
@@ -103,20 +104,24 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
     stop = app.state.analysis_stops[job_id]
 
     def stage(label):
+        if stop.is_set():
+            raise AnalysisStopped
         fraction = {
-            "image preprocessing": .03, "local palm detection": .10, "image analysis": .10,
-            "crown detection": .10, "species classification": .50,
+            "image preprocessing": .10, "local palm detection": .20, "image analysis": .20,
+            "crown detection": .20, "species classification": .50,
             "ambiguous species verification": .80, "preparing results": .95, "waiting for Gemini rate limit": .10,
         }[label]
         if telemetry.region and label in {"crown detection", "species classification", "ambiguous species verification"}:
             index, total, recovery = telemetry.region
-            fraction = (.75 if recovery else .05) + (.19 if recovery else .70) * (index + fraction) / total
+            fraction = (.75 if recovery else .15) + (.19 if recovery else .60) * (index + fraction) / total
         db.jobs.update_one({"_id": job_id}, {
             "$set": {"tree_stage": label, "tree_retry": None},
             "$max": {"tree_fraction": fraction},
         })
 
     def retry(delay, attempt, attempts):
+        if stop.is_set():
+            raise AnalysisStopped
         db.jobs.update_one({"_id": job_id}, {"$set": {
             "tree_retry": {"delay": delay, "attempt": attempt, "attempts": attempts},
         }})
@@ -171,7 +176,7 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
                         tree.annotated_image_url = f"/api/v1/tree-count/results/{result['_id']}/annotation"
                     result["record"] = tree.model_dump()
                     if tree.analysis_status == "partial":
-                        # The survey pipeline only returns partial results for quota failures.
+                        # Preserve the saved count and stop further requests after a provider failure.
                         error = result["record"]["overview_review"]["error"]
                         batch_error = GeminiFailure(error, stop_batch=True)
                     result["source"] = "mock" if tree.is_mock else "provider"
@@ -212,7 +217,7 @@ def run_tree_job(app, job, specs, data, actor_id, combined=False):
         status = "cancelled" if stop.is_set() else "partial" if partial or 0 < failed < len(specs) else "failed" if failed else "completed"
     finally:
         if not combined:
-            finish_job(db, job, status, tree_stage=status, performance={
+            finish_job(db, job, status, tree_stage=status, tree_retry=None, performance={
                 "total_seconds": round((now() - job["created_at"]).total_seconds(), 6),
                 "queue_seconds": round((started - job["created_at"]).total_seconds(), 6),
                 "worker_seconds": round(perf_counter() - worker_started, 6),
@@ -256,6 +261,8 @@ def run_job(app, job, specs, data, actor_id, combined=False):
                 images = [app.state.engine.validate(body, item["name"]) for item, body in zip(group, content)]
                 captured = group[0].get("captured_on")
                 def progress(stage, model=None):
+                    if stop.is_set():
+                        raise AnalysisStopped
                     update = {"fruit_stage": stage}
                     if model:
                         update["fruit_model"] = model
@@ -320,7 +327,9 @@ def run_combined_job(app, job, tree_specs, fruit_specs, tree_config, fruit_confi
             tree = pool.submit(module, "tree", tree_specs, tree_config)
             fruit = pool.submit(module, "fruit", fruit_specs, fruit_config)
             tree_status, fruit_status = tree.result(), fruit.result()
-        if tree_status == fruit_status and tree_status != "partial":
+        if "cancelled" in (tree_status, fruit_status):
+            status = "cancelled"
+        elif tree_status == fruit_status and tree_status != "partial":
             status = tree_status
         elif {tree_status, fruit_status} & {"completed", "partial"}:
             status = "partial"
@@ -516,7 +525,7 @@ def job_status(ident: str, request: Request, user=Depends(user_required)):
     return job
 
 
-@router.post("/jobs/{ident}/cancel")
+@router.post("/jobs/{ident}/cancel", status_code=204)
 def cancel_job(ident: str, request: Request, user=Depends(user_required)):
     staff(user, "supervisor", "farmer")
     app = request.app
@@ -531,15 +540,13 @@ def cancel_job(ident: str, request: Request, user=Depends(user_required)):
     }, return_document=ReturnDocument.AFTER)
     if queued:
         unlock_survey(db, queued)
-        return queued
+        return
     running = db.jobs.find_one_and_update({**active, "status": "running"}, {
         "$set": {"cancel_requested": True},
     }, return_document=ReturnDocument.AFTER)
     if running:
         if (stop := app.state.analysis_stops.get(ident)) is not None:
             stop.set()
-        return running
-    return db.jobs.find_one({"_id": ident})
 
 
 def result_for(request, ident, kind, user):
@@ -561,18 +568,50 @@ def tree_result(ident: str, request: Request, user=Depends(user_required)):
     return result_for(request, ident, "tree", user)
 
 
+def redraw_gemini_annotation(request, row, user):
+    from backend.tree_count.pipeline import ANNOTATION_STYLE_VERSION, InvalidImage, annotate, open_image
+    from backend.tree_count.schema import TreeDetectionWithCrownCenter
+
+    record = row.get("record", {})
+    if (row.get("tree_provider") != "gemini" or not record.get("annotated_image_url")
+            or record.get("annotation_style_version") == ANNOTATION_STYLE_VERSION
+            or "trees" not in record or len(row["image_ids"]) != 1):
+        return None
+
+    survey = get_survey(request.app.state.db, row["survey_id"], user)
+    try:
+        image = stored_image(survey, row["image_ids"][0])
+        with request.app.state.bucket.open_download_stream(ObjectId(image["grid_id"])) as file:
+            original = open_image(BytesIO(file.read()))
+        trees = [
+            TreeDetectionWithCrownCenter.model_validate({
+                **{key: value for key, value in tree.items() if key not in {"id", "box_px"}},
+                "crown_center_2d": tree.get("crown_center_2d"),
+            })
+            for tree in record["trees"]
+        ]
+        _, jpeg = annotate(original, trees)
+        return jpeg.tobytes()
+    except (HTTPException, NoFile, InvalidImage, ValueError):
+        # Older records can be missing the original upload or detection metadata.
+        return None
+
+
 @router.get("/tree-count/results/{ident}/annotation", response_class=Response, responses={
     200: {"content": {"image/jpeg": {"schema": {"type": "string", "format": "binary"}}}},
 })
 def tree_annotation(ident: str, request: Request, user=Depends(user_required)):
-    result_for(request, ident, "tree", user)
-    try:
-        with request.app.state.bucket.open_download_stream(ident) as file:
-            return Response(file.read(), media_type="image/jpeg", headers={
-                "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-            })
-    except NoFile:
-        raise HTTPException(404, "Annotation not found.") from None
+    row = result_for(request, ident, "tree", user)
+    jpeg = redraw_gemini_annotation(request, row, user)
+    if jpeg is None:
+        try:
+            with request.app.state.bucket.open_download_stream(ident) as file:
+                jpeg = file.read()
+        except NoFile:
+            raise HTTPException(404, "Annotation not found.") from None
+    return Response(jpeg, media_type="image/jpeg", headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    })
 
 
 def list_results(request, survey, user, kind, offset, limit):

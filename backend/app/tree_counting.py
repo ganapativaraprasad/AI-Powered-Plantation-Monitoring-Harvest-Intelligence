@@ -20,10 +20,12 @@ class TreeResult(BaseModel):
 
 class GeminiTreeResult(TreeResult):
     prompt_version: str
+    serving_models: list[str] = Field(default_factory=list)
     overview_review: dict[str, str] | None = None
     partial_tree_count: int
     uncertain_detection_count: int
     duplicate_tree_count: int
+    annotation_style_version: int
     scan_regions: int = 1
     tree_scope: str = "all"
     verification_enabled: bool = True
@@ -108,10 +110,11 @@ class GeminiTreeProvider:
         from backend.tree_count.batch import TreeBatch
 
         preferred = self._preferred_verifier if not verification_model else None
+        fallback = self._model_catalog.settings().fallback_model
         batch = TreeBatch(self._api_key, self._checkpoints, **options,
                           verification_model=None if verification_model == "primary" else verification_model,
                           preferred_verifier=preferred, request_limiter=self._request_limiter,
-                          request_limits=self._request_limits)
+                          request_limits=self._request_limits, interactive=True, fallback_model=fallback)
         try:
             yield GeminiBatchAdapter(batch)
         finally:
@@ -130,10 +133,12 @@ class GeminiBatchAdapter:
         self._batch.committed()
 
     def analyze(self, survey_id: str, image: dict, content: bytes, **kwargs) -> TreeResult:
+        from backend.tree_count.pipeline import ANNOTATION_STYLE_VERSION
         from backend.tree_count.schema import Species
 
         prediction, annotation = self._batch.predict(survey_id, image, content, **kwargs)
         counts = prediction["counts"]
+        serving_models = prediction["serving_models"]
         return GeminiTreeResult(
             survey_id=survey_id,
             image_id=image["_id"],
@@ -141,7 +146,8 @@ class GeminiBatchAdapter:
             overview_review=prediction.get("overview_review"),
             total_tree_count=counts["total"],
             tree_counts_by_type={species.value: counts[species.value] for species in Species},
-            model_version=prediction["model"],
+            model_version=serving_models[0] if len(serving_models) == 1 else prediction["model"],
+            serving_models=serving_models,
             prompt_version=prediction["prompt_version"],
             partial_tree_count=counts["partial"],
             uncertain_detection_count=counts["uncertain_detection"],
@@ -152,6 +158,7 @@ class GeminiBatchAdapter:
             verification_model=self._batch.verification_model,
             trees=prediction["trees"],
             annotation_jpeg=annotation,
+            annotation_style_version=ANNOTATION_STYLE_VERSION,
             is_mock=False,
         )
 

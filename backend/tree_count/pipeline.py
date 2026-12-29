@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from .gemini import GeminiFailure, read_prompt
+from .gemini import TRANSIENT_HTTP, GeminiFailure, read_prompt
 from .schema import (
     Analyzer, PALM_SPECIES, SPECIES_NAMES, Species, TreeDetectionWithCrownCenter, TreeDetections,
     TreeDetectionsWithCrownCenters,
@@ -19,13 +19,15 @@ from .v5 import V5Progress
 
 
 COUNT_FIELDS = ("total", *(species.value for species in Species), "partial", "uncertain_detection")
+ANNOTATION_STYLE_VERSION = 2
 TREE_COLOURS = {
-    Species.OIL_PALM: (110, 255, 95),
-    Species.COCONUT: (80, 225, 255),
-    Species.OTHER_PALM: (175, 245, 45),
-    Species.BANANA: (255, 135, 235),
-    Species.MANGO: (70, 145, 255),
-    Species.OTHER: (240, 200, 205),
+    # OpenCV uses BGR. Use saturated colors with a dark outline over foliage.
+    Species.OIL_PALM: (20, 235, 255),
+    Species.COCONUT: (255, 210, 0),
+    Species.OTHER_PALM: (255, 55, 245),
+    Species.BANANA: (25, 110, 255),
+    Species.MANGO: (65, 65, 255),
+    Species.OTHER: (255, 125, 125),
     Species.UNCERTAIN: (255, 255, 255),
 }
 
@@ -43,6 +45,7 @@ class ImageScan:
     active_region: int | None = None
     regional_duplicates: int = 0
     region_count: int = 1
+    serving_models: list[str] = field(default_factory=list)
 
     @property
     def progress(self):
@@ -103,19 +106,22 @@ def pixel_box(box, width, height):
 
 def draw_detection(canvas, record, colour, label):
     left, top, right, bottom = record["box_px"]
-    scale = max(.35, min(.8, min(canvas.shape[:2]) / 1500))
+    short_side = min(canvas.shape[:2])
+    scale = max(.45, min(2.0, short_side / 1300))
     label_width = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)[0][0]
     if label_width > right - left and label_width:
-        scale = max(.35, scale * (right - left) / label_width)
-    thickness = max(1, round(scale * 2))
-    cv2.rectangle(canvas, (left, top), (right, bottom), colour, thickness)
+        scale = max(.45, scale * (right - left) / label_width)
+    thickness = max(2, round(short_side / 500))
+    box_thickness = max(3, round(short_side / 350))
+    cv2.rectangle(canvas, (left, top), (right, bottom), (0, 0, 0), box_thickness + 4, cv2.LINE_AA)
+    cv2.rectangle(canvas, (left, top), (right, bottom), (255, 255, 255), box_thickness, cv2.LINE_AA)
     center = record.get("crown_center_2d")
     if center is not None:
         y, x = center
         point = (min(canvas.shape[1] - 1, round(x * canvas.shape[1] / 1000)),
                  min(canvas.shape[0] - 1, round(y * canvas.shape[0] / 1000)))
-        radius = max(3, round(min(canvas.shape[:2]) / 450))
-        cv2.circle(canvas, point, radius + 1, (0, 0, 0), -1, cv2.LINE_AA)
+        radius = max(5, round(short_side / 250))
+        cv2.circle(canvas, point, radius + max(2, thickness // 2), (0, 0, 0), -1, cv2.LINE_AA)
         cv2.circle(canvas, point, radius, colour, -1, cv2.LINE_AA)
     label_width = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)[0][0]
     origin = (max(0, min(left, canvas.shape[1] - label_width - 2)), max(12, top - 3))
@@ -357,7 +363,8 @@ def analyze_image(
             scan.overview_failure = error
             # A regional failure must not be presented as the complete image count.
             provisional = scan.overview_progress.analysis
-            if not staged or provisional is None or scan.region_progress or (not annotate_partial and error.http_status != 429):
+            recoverable = error.http_status in TRANSIENT_HTTP | {429}
+            if not staged or provisional is None or scan.region_progress or (not annotate_partial and not recoverable):
                 raise
             analysis = provisional
             submitted_size = image.size if version == "v6" else submitted_size
@@ -374,6 +381,7 @@ def analyze_image(
         "image": name,
         "status": "partial" if scan.overview_failure else "ok",
         "model": analyzer.model,
+        "serving_models": list(scan.serving_models),
         "prompt_version": version if isinstance(version, str) else None,
         "analysis_method": ("Overlapping regional crown detection and species classification" if version == "v6" and scan.region_count > 1
                             else "Staged crown detection, species classification and selective verification"

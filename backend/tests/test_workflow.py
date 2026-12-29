@@ -186,8 +186,9 @@ class WorkflowTests(unittest.TestCase):
             queued = response.json()["_id"]
             self.assertEqual(self.client.post(f"/api/v1/jobs/{running}/cancel", headers=manager).status_code, 403)
             cancelled = self.client.post(f"/api/v1/jobs/{queued}/cancel", headers=supervisor)
-            self.assertEqual((cancelled.status_code, cancelled.json()["status"]), (200, "cancelled"))
-            self.assertEqual(self.client.post(f"/api/v1/jobs/{running}/cancel", headers=supervisor).status_code, 200)
+            self.assertEqual(cancelled.status_code, 204)
+            self.assertEqual(self.wait_job(queued, supervisor)["status"], "cancelled")
+            self.assertEqual(self.client.post(f"/api/v1/jobs/{running}/cancel", headers=supervisor).status_code, 204)
             outcome = self.wait_job(running, supervisor)
             self.assertEqual((outcome["status"], outcome["done"], outcome["failed"]), ("cancelled", 1, 0))
             self.assertEqual(mocked.call_count, 2)
@@ -233,7 +234,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(queued.status_code, 202, queued.text)
             ident = queued.json()["_id"]
             self.assertTrue(tree_started.wait(6) and fruit_started.wait(6))
-            self.assertEqual(self.client.post(f"/api/v1/jobs/{ident}/cancel", headers=supervisor).status_code, 200)
+            self.assertEqual(self.client.post(f"/api/v1/jobs/{ident}/cancel", headers=supervisor).status_code, 204)
             final = self.wait_job(ident, supervisor)
             self.assertEqual([final[key] for key in ("status", "tree_status", "fruit_status")], ["cancelled"] * 3)
             self.assertEqual((final["done"], final["failed"]), (0, 0))
@@ -517,6 +518,46 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual((job["status"], job["tree_provider"], job["done"]), ("completed", "local", 2))
             self.assertEqual(local.calls, 3)
             listing.assert_not_called()
+
+    def test_cancel_running_tree_analysis_stops_next_stage_and_unlocks_survey(self):
+        self.app.state.tree = provider_for("gemini", "tree-only-fixture")
+        headers = self.login("supervisor")
+        manager = self.login("manager")
+        survey_id = self.new_survey(headers)["_id"]
+        path = f"/api/v1/surveys/{survey_id}/images"
+        uploaded = self.client.post(path, headers=headers, data={"view": "top"},
+                                    files={"image": ("plot.png", self.photo("green"), "image/png")})
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        selection = {"survey_id": survey_id, "image_ids": [uploaded.json()["_id"]]}
+        entered, release = Event(), Event()
+
+        def detect(**request):
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError("Test did not release detection")
+            return gemini_response(crowns=[crown([0, 0, 500, 500], [200, 200])])
+
+        with patch("backend.tree_count.gemini.genai.Client") as gemini:
+            generate = gemini.return_value.models.generate_content
+            generate.side_effect = detect
+            queued = self.client.post("/api/v1/tree-count/analyze", headers=headers, json=selection)
+            self.assertEqual(queued.status_code, 202, queued.text)
+            job_id = queued.json()["_id"]
+            endpoint = f"/api/v1/jobs/{job_id}/cancel"
+            try:
+                self.assertTrue(entered.wait(5))
+                running = self.client.get(f"/api/v1/jobs/{job_id}", headers=headers).json()
+                self.assertEqual((running["tree_stage"], running["tree_fraction"]), ("crown detection", .20))
+                self.assertEqual(self.client.post(endpoint, headers=manager).status_code, 403)
+                self.assertEqual(self.client.post(endpoint, headers=headers).status_code, 204)
+                self.assertEqual(self.client.post(endpoint, headers=headers).status_code, 204)
+            finally:
+                release.set()
+            outcome = self.wait_job(job_id, headers)
+            self.assertEqual((outcome["status"], outcome["done"]), ("cancelled", 0))
+            generate.assert_called_once()
+            self.assertIsNone(self.app.state.db.results.find_one({"job_id": job_id}))
+            self.assertIsNone(self.app.state.db.surveys.find_one({"_id": survey_id}).get("running_job"))
 
     def test_tree_batch_reuses_client_and_retries_only_pending_stage(self):
         self.app.state.tree = provider_for("gemini", "tree-only-fixture")

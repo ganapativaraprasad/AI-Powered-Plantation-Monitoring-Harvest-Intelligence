@@ -31,7 +31,7 @@ export type TreeProvider = 'gemini'|'local'|'mock'
 export const treeProviderNames: Record<TreeProvider,string> = {gemini:'Gemini', local:'Local palm model', mock:'Demo counts'}
 type PalmMarker = {marker_id:number;review_reason?:string}
 export type Result = { _id: string; kind: 'fruit'|'tree'; source: string; image_ids: string[]; analysis_status: string; error?: string; created_at?: string; tree_provider?:TreeProvider;
-  record?: FruitRecord & { is_mock?: boolean; model_version?: string; total_tree_count?: number; annotated_image_url?: string;
+  record?: FruitRecord & { is_mock?: boolean; serving_models?: string[]; model_version?: string; total_tree_count?: number; annotated_image_url?: string;
     tree_counts_by_type?: Record<string,number>; partial_tree_count?: number; uncertain_detection_count?: number;
     trees?:PalmMarker[];review_proposals?:PalmMarker[] } }
 export type Candidate = {id: string; result_id: string; label: string; maturity: string; readiness: string; source: string}
