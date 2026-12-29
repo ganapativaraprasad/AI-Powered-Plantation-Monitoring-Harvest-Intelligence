@@ -28,6 +28,10 @@ export function AccountProfile({user, signout, telugu, chooseLanguage, account, 
   const [profileBusy, setProfileBusy] = useState(false)
   const [profileError, setProfileError] = useState('')
   const [draftPreferences, setDraftPreferences] = useState<Preferences>()
+  const [savedPreferences, setSavedPreferences] = useState<Preferences>()
+  const [draftLanguage, setDraftLanguage] = useState<boolean>()
+  const [settingsBusy, setSettingsBusy] = useState(false)
+  const [settingsError, setSettingsError] = useState('')
   const photoInput = useRef<HTMLInputElement>(null)
   const [photoUrl, setPhotoUrl] = useState('')
   const details = account.data
@@ -48,7 +52,12 @@ export function AccountProfile({user, signout, telugu, chooseLanguage, account, 
   ]
   const requestedSection = params.get('section')
   const section = sections.some(([id]) => id === requestedSection) ? requestedSection : 'details'
-  const preferences = draftPreferences ?? details?.preferences
+  const appliedPreferences = savedPreferences ?? details?.preferences
+  const preferences = draftPreferences ?? appliedPreferences
+  const selectedLanguage = draftLanguage ?? telugu
+  const preferencesChanged = preferences?.theme !== appliedPreferences?.theme ||
+    preferences?.notifications_enabled !== appliedPreferences?.notifications_enabled
+  const settingsChanged = preferencesChanged || selectedLanguage !== telugu
   const photoVersion = details?.photo_updated_at
   const confirm = useConfirm()
   const role = {admin:'Administrator', manager:'Manager', supervisor:'Supervisor', farmer:'Farmer'}[user.role]
@@ -65,17 +74,36 @@ export function AccountProfile({user, signout, telugu, chooseLanguage, account, 
     }).catch(err => { if (!controller.signal.aborted) setProfileError(errorMessage(err)) })
     return () => { controller.abort(); if (url) URL.revokeObjectURL(url) }
   }, [photoVersion])
-  useEffect(() => { setDraftPreferences(undefined) }, [details])
   async function updateProfile(save: () => Promise<unknown>) {
     setProfileBusy(true)
     setProfileError('')
     try { await save(); account.reload() }
-    catch (err) { setDraftPreferences(undefined); setProfileError(errorMessage(err)) }
+    catch (err) { setProfileError(errorMessage(err)) }
     finally { setProfileBusy(false) }
   }
-  function savePreferences(next: Preferences) {
-    setDraftPreferences(next)
-    void updateProfile(() => api.put('/account/me/preferences', next))
+  function cancelSettings() {
+    setDraftPreferences(undefined)
+    setDraftLanguage(undefined)
+    setSettingsError('')
+  }
+  async function saveSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!preferences || !settingsChanged || settingsBusy) return
+    setSettingsBusy(true)
+    setSettingsError('')
+    try {
+      if (preferencesChanged) {
+        const {data} = await api.put<Preferences>('/account/me/preferences', preferences)
+        setSavedPreferences(data)
+        account.reload()
+      }
+      if (selectedLanguage !== telugu) chooseLanguage(selectedLanguage)
+      cancelSettings()
+    } catch (err) {
+      setSettingsError(errorMessage(err))
+    } finally {
+      setSettingsBusy(false)
+    }
   }
   async function copyEmail() {
     try {
@@ -141,27 +169,20 @@ export function AccountProfile({user, signout, telugu, chooseLanguage, account, 
         className={section === id ? 'active' : undefined} aria-current={section === id ? 'page' : undefined}>{t(label)}</Link>)}
     </nav>
     <div className="account-profile-content">
-      <div hidden={section !== 'details'}>
+      <div className="account-details-view" hidden={section !== 'details'}>
+        <div className="account-details-grid">
         <Panel title="Account details">
-          <dl>
-            <dt>{t('Sign-in email')}</dt>
+          <dl className="account-facts">
+            <div className="account-fact-wide"><dt>{t('Sign-in email')}</dt>
             <dd className="account-email"><span>{user.email}</span>
               <button type="button" className="icon-button" aria-label={t('Copy email')} title={t('Copy email')}
                 onClick={() => void copyEmail()}><Copy size={16} aria-hidden="true"/></button>
               {notice && <span role="status">{notice}</span>}
-            </dd>
-            <dt>{t('Account ID')}</dt><dd>{user._id}</dd>
+            </dd></div>
+            <div><dt>{t('Account ID')}</dt><dd>{user._id}</dd></div>
             {details && <>
-              <dt>{t('Organization')}</dt><dd>{details.organization_id}</dd>
-              {details.created_at && <><dt>{t('Account created')}</dt><dd>{prettyDate(details.created_at)}</dd></>}
-              {user.role !== 'farmer' && <>
-                <dt>{t('Staff code')}</dt><dd>{user.staff_code || '—'}</dd>
-                <dt>{t('Work phone')}</dt><dd>{user.work_phone || details.work_phone || '—'}</dd>
-                <dt>{t('Job title')}</dt><dd>{user.job_title || details.job_title || '—'}</dd>
-                <dt>{t('Base district')}</dt><dd>{user.base_district || '—'}</dd>
-                <dt>{t('Start date')}</dt><dd>{prettyDate(user.start_date)}</dd>
-                <dt>{t('Preferred Language')}</dt><dd>{user.language === 'te' ? 'తెలుగు' : 'English'}</dd>
-              </>}
+              <div><dt>{t('Organization')}</dt><dd>{details.organization_id}</dd></div>
+              {details.created_at && <div><dt>{t('Account created')}</dt><dd>{prettyDate(details.created_at)}</dd></div>}
             </>}
           </dl>
           {photoVersion && <div className="actions">
@@ -171,6 +192,17 @@ export function AccountProfile({user, signout, telugu, chooseLanguage, account, 
               }}>{t('Remove photo')}</button>
           </div>}
         </Panel>
+        {user.role !== 'farmer' && <Panel title="Staff details">
+          <dl className="account-facts">
+            <div><dt>{t('Staff code')}</dt><dd>{user.staff_code || '—'}</dd></div>
+            <div><dt>{t('Work phone')}</dt><dd>{user.work_phone || details?.work_phone || '—'}</dd></div>
+            <div><dt>{t('Job title')}</dt><dd>{user.job_title || details?.job_title || '—'}</dd></div>
+            <div><dt>{t('Base district')}</dt><dd>{user.base_district || '—'}</dd></div>
+            <div><dt>{t('Start date')}</dt><dd>{prettyDate(user.start_date)}</dd></div>
+            <div><dt>{t('Preferred Language')}</dt><dd>{user.language === 'te' ? 'తెలుగు' : 'English'}</dd></div>
+          </dl>
+        </Panel>}
+        </div>
         <EditHistory entries={user.profile_history}/>
       </div>
       {user.role === 'supervisor' && <div hidden={section !== 'assignments'}>
@@ -187,26 +219,34 @@ export function AccountProfile({user, signout, telugu, chooseLanguage, account, 
       </div>}
       <div hidden={section !== 'settings'}>
         <Panel title="Settings">
-          {!preferences ? <Pending error={account.error} retry={account.reload}/> : <div className="form">
-            <label>{t('Appearance')}<select value={preferences.theme} disabled={profileBusy}
+          {!preferences ? <Pending error={account.error} retry={account.reload}/> : <form className="form" onSubmit={saveSettings}>
+            <label>{t('Appearance')}<select value={preferences.theme} disabled={settingsBusy}
               onChange={event => {
                 const theme = event.target.value as Preferences['theme']
-                savePreferences({...preferences, theme})
+                setDraftPreferences({...preferences, theme})
               }}>
               <option value="light">{t('Light theme')}</option><option value="dark">{t('Dark theme')}</option>
             </select></label>
             {user.role !== 'admin' && <label className="account-notification-toggle">
-              <input type="checkbox" checked={preferences.notifications_enabled} disabled={profileBusy} onChange={event => {
+              <input type="checkbox" checked={preferences.notifications_enabled} disabled={settingsBusy} onChange={event => {
                 const notifications_enabled = event.target.checked
-                savePreferences({...preferences, notifications_enabled})
+                setDraftPreferences({...preferences, notifications_enabled})
               }}/>
               <span>{t('Receive in-app notifications')}</span>
             </label>}
-          </div>}
-          <div className="actions" role="group" aria-label={t('Display language')}>
-            <button type="button" className={telugu ? 'button secondary' : 'button'} aria-pressed={!telugu} onClick={() => chooseLanguage(false)}>English</button>
-            <button type="button" className={telugu ? 'button' : 'button secondary'} aria-pressed={telugu} onClick={() => chooseLanguage(true)}>తెలుగు</button>
-          </div>
+            <div role="group" aria-label={t('Display language')}>
+              <span>{t('Display language')}</span>
+              <div className="account-language-options">
+                <button type="button" disabled={settingsBusy} className={selectedLanguage ? 'button secondary' : 'button'} aria-pressed={!selectedLanguage} onClick={() => setDraftLanguage(false)}>English</button>
+                <button type="button" disabled={settingsBusy} className={selectedLanguage ? 'button' : 'button secondary'} aria-pressed={selectedLanguage} onClick={() => setDraftLanguage(true)}>తెలుగు</button>
+              </div>
+            </div>
+            {settingsError && <p className="alert" role="alert">{settingsError}</p>}
+            <div className="actions account-settings-actions">
+              <button type="submit" className="button" disabled={settingsBusy || !settingsChanged}>{t('Save changes')}</button>
+              <button type="button" className="button secondary" disabled={settingsBusy || !settingsChanged} onClick={cancelSettings}>{t('Cancel')}</button>
+            </div>
+          </form>}
         </Panel>
       </div>
       <div hidden={section !== 'security'}>
