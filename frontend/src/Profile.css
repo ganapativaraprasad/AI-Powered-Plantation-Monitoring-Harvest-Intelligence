@@ -55,8 +55,31 @@ img.account-profile-avatar { object-fit: cover; }
 .account-profile .account-notification-toggle { display: flex; align-items: center; gap: .5rem; }
 .account-profile .account-notification-toggle input { width: auto; min-height: 0; }
 
-.account-profile-content { max-width: 52rem; }
+.account-profile-content > :not(.account-details-view) { max-width: 52rem; }
 .account-profile-content > [hidden] { display: none; }
+.account-details-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 1rem;
+  align-items: start;
+}
+.account-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .75rem;
+  margin: 0;
+}
+.account-facts > div {
+  padding: .75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-muted);
+}
+.account-fact-wide { grid-column: 1 / -1; }
+.account-profile .account-facts dd { margin: .25rem 0 0; font-weight: 600; }
+.account-facts dt { font-size: var(--text-meta); }
+.account-language-options { display: flex; gap: .5rem; margin-top: .375rem; }
+.account-profile .account-settings-actions { padding-top: 1rem; border-top: 1px solid var(--line); }
 
 .account-profile dt { color: var(--sub); }
 .account-profile dd { margin: .25rem 0 1rem; overflow-wrap: anywhere; }
@@ -66,4 +89,8 @@ img.account-profile-avatar { object-fit: cover; }
 
 @media (max-width: 480px) {
   .account-profile-passwords { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 800px) {
+  .account-details-grid { grid-template-columns: minmax(0, 1fr); }
 }

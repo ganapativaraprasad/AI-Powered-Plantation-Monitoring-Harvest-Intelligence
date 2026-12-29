@@ -654,6 +654,7 @@ const messages: Record<string,string> = {
   "Assignments": "కేటాయింపులు",
   "Settings": "సెట్టింగులు",
   "Profile sections": "ప్రొఫైల్ విభాగాలు",
+  "Staff details": "సిబ్బంది వివరాలు",
   "Appearance": "రూపం",
   "Light theme": "వెలుగు థీమ్",
   "Dark theme": "చీకటి థీమ్",
